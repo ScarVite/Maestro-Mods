@@ -1,0 +1,19 @@
+# Copyrighted audio: keep it next to song.json locally, never commit it
+songs/*/*.flac
+songs/*/*.wav
+songs/*/*.mp3
+songs/*/*.ogg
+songs/*/*.m4a
+songs/*/*.opus
+songs/*/*.aac
+
+# Build output (contains your audio and data derived from the game's files)
+songs/*/build/
+dist/
+*.pak
+*.uasset
+*.uexp
+*.ubulk
+
+__pycache__/
+*.pyc
