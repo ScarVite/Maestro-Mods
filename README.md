@@ -9,6 +9,7 @@ flat-screen, a full orchestra on stage, and gestures that follow the music.
   crescendos on real swells, and section cues on instrument entrances.
 - Density per difficulty is matched to the base game's own charts.
 - Musicians play in time with your song. Volume is matched to the base game's music.
+- The song's album art becomes its cover in the game's book.
 - Pure Python standard library (3.9+) plus **ffmpeg**. No Unreal Engine or modding tools needed.
 - The repo contains no game files and no music: everything is built from *your* game install and *your* audio files.
 
@@ -33,11 +34,22 @@ Either:
 Every song in `songs/` goes into that pak. Songs that didn't change are reused from the cache, so rebuilding takes seconds.
 The first build of a song takes about a minute. Close the game before building.
 
-Title, composer, year and album come from the file's tags (falling back to the file name).
+Title, composer, year and album come from the file's tags (falling back to the file name), and the cover from the
+album art embedded in the file.
 To remove a song, delete it from `songs/` and build again. To uninstall everything, delete `MaestroCustomSongs_P.pak`.
 **Rebuild after game updates**: the pak contains a copy of the game's track list.
 
 > If songs don't show up, move the pak one folder up, directly into `...\Content\Paks\`.
+
+## Cover and composer portrait
+
+| | Used, in this order |
+|---|---|
+| **Cover** | `cover` in the json → an image named like the audio (`songs/My Song.jpg`) → in a song folder: `cover.jpg` / `folder.jpg` → album art embedded in the audio file → the template's cover |
+| **Composer portrait** | `composer_image` in the json → `songs/My Song.composer.jpg` → in a song folder: `composer.jpg` → the game's "unknown composer" silhouette |
+
+`.jpg`, `.jpeg`, `.png` and `.webp` work. Images are scaled and center-cropped to the game's sizes: square 512×512 covers,
+256×307 portraits. `build/<id>/cover.png` and `composer.png` show exactly what went into the game.
 
 ## Fine-tuning a song (optional)
 
@@ -55,7 +67,9 @@ Put a json file next to the audio with the same name (`songs/My Song.json` for `
   "bpm_hint": 76,
   "meter": 4,
   "downbeat": 6.3,
-  "preview_start": 60
+  "preview_start": 60,
+  "cover": "my cover.png",
+  "composer_image": "soken.jpg"
 }
 ```
 
@@ -70,6 +84,7 @@ Put a json file next to the audio with the same name (`songs/My Song.json` for `
 | `downbeat` | Time in seconds of any "1" of a bar, if the detected bar start is off. |
 | `beats_file` | Text file with your own beat times in seconds (one per line). Replaces beat detection completely. |
 | `preview_start` | Seconds into the song for the 12 s preview in the menu (default: one third in). |
+| `cover`, `composer_image` | Image files (relative to the json) for the cover and the composer portrait, see above. |
 
 ### Checking the beats
 
@@ -80,6 +95,7 @@ Each build writes `build/<id>/`:
 | `beat_check.ogg` | Your music with a click on every beat, and a **higher click on each bar's first beat**. If clicks drift, set `bpm_hint`. If the high click isn't on the "1", set `downbeat`. |
 | `beats_detected.txt` | Detected beat times. Copy it next to the audio, edit it and point `beats_file` at it for full control. |
 | `main.ogg`, `fail.ogg`, `preview.ogg` | The audio exactly as it goes into the game. |
+| `cover.png`, `composer.png` | The images as they go into the game (only when the song has them). |
 
 The build log shows what each difficulty got, e.g.:
 
@@ -115,8 +131,7 @@ Details and the statistics behind these numbers are in [TECHNICAL.md](TECHNICAL.
 ## Limitations
 
 - Cues are chosen by frequency range, not by recognising instruments, so a cue may point at the horns when the cellos play.
-- The album cover is the template's; the composer portrait is the game's "unknown composer" silhouette
-  (custom images are planned, see [TODO.md](TODO.md)). Musicians use the template's motions, re-timed to your song.
+- Songs without any image keep the template's cover. Musicians use the template's motions, re-timed to your song.
 - Custom songs don't post to Steam leaderboards and don't award achievements (on purpose).
 - Builds are not byte-identical between runs: ffmpeg gives each Ogg stream a random serial number.
 
@@ -136,7 +151,8 @@ build.bat           double-click / drop files here
 maestro_mods.py     command line: song discovery, build, verify, install
 kit/chart.py        gameplay generator (patterns, accents, dynamics, cues, camera)
 kit/song.py         song builder: clone template, audio, charts, animation warp, texts, cache
-kit/audio.py        ffmpeg encoding, tags, loudness; beat tracking and band analysis
+kit/audio.py        ffmpeg encoding, tags, loudness, images; beat tracking and band analysis
+kit/texture.py      uncompressed UI textures (covers, portraits)
 kit/uasset.py       UE 4.27 cooked package reader/writer (tagged properties)
 kit/pak.py          pak v11 reader/writer
 kit/verify.py       post-build checks

@@ -60,6 +60,22 @@ def encode_ogg(src, dst, pad_s=0.0, start=None, length=None, mono=False, gain_db
     return data, ogg_samples(data)
 
 
+def image_bgra(src, w, h):
+    """First picture of `src` (an image file, or an audio file's embedded album art), scaled and cropped to fill w x h,
+    as BGRA bytes; None if there is no picture."""
+    p = subprocess.run([tool('ffmpeg'), '-hide_banner', '-nostdin', '-loglevel', 'error', '-i', str(src), '-map', '0:v:0',
+                        '-frames:v', '1', '-vf', f'scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}',
+                        '-f', 'rawvideo', '-pix_fmt', 'bgra', '-'], capture_output=True)
+    return p.stdout if p.returncode == 0 and len(p.stdout) == w * h * 4 else None
+
+
+def save_png(pixels, w, h, path):
+    raw = path.with_suffix('.bgra')
+    raw.write_bytes(pixels)
+    run(['-f', 'rawvideo', '-pixel_format', 'bgra', '-video_size', f'{w}x{h}', '-i', str(raw), '-frames:v', '1', str(path)])
+    raw.unlink()
+
+
 def ogg_samples(data):
     """Total PCM samples = granule position of the last Ogg page."""
     return struct.unpack_from('<q', data, data.rfind(b'OggS') + 6)[0]

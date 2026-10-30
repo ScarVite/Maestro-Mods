@@ -145,8 +145,13 @@ One pak, `MaestroCustomSongs_P.pak`, placed in `Content/Paks/~mods/`:
    - **Effect:** bows, breaths and hits keep their order and shape but follow your beats, and the template no longer needs to be as long as your song.
 7. **Loudness analysis**: recomputed from the encoded music (section 4.6), scaled so its peak energy matches the template's.
 8. **Texts**: culture-invariant FText literals (no string table); missing fields become empty, never the template's text.
-   `bIsReleased` / `bUnlockedByDefault*` are set to true. `CardImage` (composer portrait) points at the game's
-   "unknown composer" silhouette `TRACK_LORE/COMPOSER/T_Unknown_Wellerman`; the cover stays the template's.
+   `bIsReleased` / `bUnlockedByDefault*` are set to true.
+   **Images:**
+   - **Source:** the cover comes from the json, an image named like the audio, `cover`/`folder` images in a song folder, or the audio's embedded album art (ffmpeg `-map 0:v:0`).
+   - **Texture:** it is scaled and center-cropped to 512×512 and written as an uncompressed texture `/Game/Mods/<id>/T_<id>_Cover` (section 4.8).
+   - **References:** `DA_Track.ScoreImage` and every `Map.Icon` point at it.
+   - **Portrait:** the same, at 256×307, as `T_<id>_Composer` for `DA_Track.CardImage`. Without one, `CardImage` points at the game's "unknown composer" silhouette `TRACK_LORE/COMPOSER/T_Unknown_Wellerman`.
+   - **No image:** the template's cover stays.
 9. **Cache**: the song's finished files go to `build/<id>/assets.zip`.
    - **Cache key:** the kit's source, the song settings, the audio file's size and modification time, the beats file and the game pak's size.
    - **Unchanged songs** are reused in about a second.
@@ -260,6 +265,34 @@ i32 encodedSize + encoded entries | i32 0`.
 - **Full directory index:** `i32 nDirs + {FString dir ("Maestro/Content/X/", root "/"), i32 n + {FString file, i32 encodedOffset}}`.
   Every parent directory appears, with an empty file map.
 - **Footer** (221 bytes): `guid[16] 0 | u8 encryptedIndex 0 | u32 0x5A6F12E1 | u32 11 | i64 indexOffset | i64 indexSize | sha1(index) | 5 × char[32] compression names`.
+
+### 4.8 Cooked Texture2D (UI images)
+
+The book's covers are opaque 1024×1024 `PF_DXT1` textures. Composer portraits include an uncompressed one,
+`TRACK_LORE/COMPOSER/T_Unknown_Wellerman`: 256×307 `PF_B8G8R8A8`, one mip, `NeverStream`, `LODGroup TEXTUREGROUP_UI`,
+`AddressX/Y TA_Clamp`. Both store their only mip inline.
+
+Properties: `ImportedSize` (IntPoint, native 8 bytes), `LightingGuid`, `LODGroup`, `NeverStream`, …
+After the property list:
+
+```
+i32 0                      (no object GUID)
+u16 strip flags (UTexture), u16 strip flags (UTexture2D)
+i32 1                      bCooked
+FName pixel format         ("PF_B8G8R8A8"; the loop over cooked formats ends with FName None)
+i64 skip                   ABSOLUTE offset (uasset+uexp) of the FName that follows this format's data
+i32 SizeX, i32 SizeY, u32 packed (slice count | flags)
+FString "PF_B8G8R8A8"
+i32 firstMipToSerialize (0), i32 mipCount (1)
+per mip: i32 bCooked | u32 bulk flags 0x48 (inline) | i32 count | i32 size | i64 absolute payload offset |
+         pixels (BGRA, size = w*h*4) | i32 SizeX, SizeY, SizeZ
+i32 bIsVirtual (0)
+FName None
+```
+
+`kit/texture.py` clones the uncompressed portrait package for every custom image. It renames the package and object,
+sets a new package GUID and `LightingGuid`, sets `ImportedSize`, writes the new pixels and sizes, then patches the two
+absolute offsets after layout. A 512×512 BGRA cover is 1 MB.
 
 ## 5. Audio analysis (`kit/audio.py`)
 
@@ -406,6 +439,13 @@ Result for "From the Heavens (Orchestral Version)" (76 BPM, 4/4, 4:36):
   - **No tags:** an untagged OGG got `WinterTest` from its file name.
   - **Result:** all three went into one verified pak. A rebuild without changes took 1.4 s (cache).
 - Musician warp: the template's music start (4.1 s) maps onto the new first beat (6.3 s), and the last keys land at the new song's end. Values unchanged.
+- Textures: rebuilding the game's `T_Unknown_Wellerman` through `make_texture` with its own pixels gives **byte-identical**
+  files. A 512×512 clone has its payload offset on the pixels and its skip offset on the closing `None`; `verify`
+  checks both for every texture in the pak.
+- Covers:
+  - **Embedded art:** the FLAC's embedded album art (*Growing Light*) was decoded back out of the built texture and is correct, including colour order.
+  - **No art:** an audio file without art keeps the template cover.
+  - **Wide image:** a 640×360 `<song>.composer.png` is center-cropped to 256×307.
 - **Not yet tested in the running game.**
 
 ## 9. Open questions
@@ -414,7 +454,8 @@ Result for "From the Heavens (Orchestral Version)" (76 BPM, 4/4, 4:36):
 - What is `HashSignature`, and does the game check it?
 - What does the game do with a `None` leaderboard or achievement tag at the end of a song?
 - Are generated gesture densities comfortable in practice? The targets match base-game medians, but only playing can tell.
-- Custom covers would need cooked `Texture2D` assets (not implemented; the template's cover is reused).
+- Do uncompressed 512×512 covers look right in the book? The base covers are DXT1 1024×1024 with a single mip, so
+  a smaller one without mips is in line with what the game already does, but nobody has seen it in-game yet.
 
 ## 10. Using the library
 

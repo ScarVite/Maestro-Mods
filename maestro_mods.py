@@ -49,10 +49,10 @@ def discover():
             cfg = read_json(entry / 'song.json')
             files = [entry / cfg['audio']] if cfg.get('audio') else \
                 [f for f in entry.iterdir() if f.suffix.lower() in songlib.AUDIO_EXT]
-            if len(files) == 1: found.append((files[0], cfg, entry))
+            if len(files) == 1: found.append((files[0], cfg, entry, True))
             elif files or cfg: print(f'! {entry.name}: expected exactly one audio file (or "audio" in song.json), skipped')
         elif entry.suffix.lower() in songlib.AUDIO_EXT:
-            found.append((entry, read_json(entry.with_suffix('.json')), SONGS))
+            found.append((entry, read_json(entry.with_suffix('.json')), SONGS, False))
     return found
 
 
@@ -78,9 +78,9 @@ def main():
         if not (SONGS / f.name).exists(): shutil.copy2(f, SONGS / f.name); print(f'added {f.name}')
 
     songs, failed = [], []
-    for audio_path, cfg, base in discover():
+    for audio_path, cfg, base, own_folder in discover():
         try:
-            songs.append(songlib.make_song(audio_path, cfg, base))
+            songs.append(songlib.make_song(audio_path, cfg, base, own_folder))
         except SystemExit as ex:
             failed.append(f'{audio_path.name}: {ex}')
     ids = [s['id'] for s in songs]

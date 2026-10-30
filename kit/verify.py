@@ -3,7 +3,7 @@ animation curves are well-formed."""
 import struct
 
 from .pak import PakReader
-from .uasset import Package, export_props, get, read_props, read_struct_array
+from .uasset import Package, Reader, export_props, get, read_props, read_struct_array
 
 INDEX_FIELDS = {'ScoreBeats': ('BeatIndex',), 'ScoreCues': ('BeatIndex',), 'ScoreInstruments': ('BeatIndexBegin',),
                 'ScoreDynamics': ('BeatIndexBegin', 'BeatIndexEnd'),
@@ -36,6 +36,21 @@ def _check_curve(pkg, props):
         if any(b < a for a, b in zip(times, times[1:])): yield 'curve keys out of order'  # equal times = steps, as in the base game
 
 
+def _check_texture(pkg, e, tail, blob):
+    """Mip payload offsets point at the inline pixels; the skip offset points at the closing None FName."""
+    r = Reader(tail)
+    r.take(20)
+    skip = r.i64()
+    r.take(12); r.fstr(); r.i32()
+    for _ in range(r.i32()):
+        r.take(12)  # bCooked, bulk flags, element count
+        size, off = r.i32(), r.i64()
+        if blob[off:off + size] != tail[r.p:r.p + size]: yield 'texture payload offset wrong'
+        r.take(size + 12)
+    if pkg.name(*struct.unpack_from('<ii', blob, skip)) != 'None' or skip != e['off'] + len(e['data']) - 8:
+        yield 'texture skip offset wrong'
+
+
 def verify(pak_path, base):
     mod = PakReader(pak_path)
     try:
@@ -58,8 +73,10 @@ def _verify(mod, base):
                     problems.append(f'{path}: missing reference {n}')
             blob = ua + ue
             for i, e in enumerate(pkg.exports):
-                props, _ = export_props(pkg, i)
+                props, tail = export_props(pkg, i)
                 cls = pkg.export_class(i)
+                if cls == 'Texture2D':
+                    problems += sorted({f'{path}: {p}' for p in _check_texture(pkg, e, tail, blob)})
                 if cls == 'SoundWave':
                     j = e['data'].find(b'OggS')
                     _, count, size, off = struct.unpack_from('<IiiQ', e['data'], j - 20)

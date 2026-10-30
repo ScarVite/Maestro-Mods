@@ -8,7 +8,7 @@ Nothing has been played yet. Checklist for the first session:
 
 - [ ] Pak loads from `Paks/~mods/` (else: move it to `Paks/`)
 - [ ] Song appears in the track list (it's appended at the end), unlocked
-- [ ] Book page: title, composer, composer text, year, description, cover (template's), composer portrait ("?" silhouette)
+- [ ] Book page: title, composer, composer text, year, description, cover (album art), composer portrait ("?" silhouette)
 - [ ] Menu preview plays the right excerpt
 - [ ] All four difficulties start, in VR and flat-screen
 - [ ] Count-in feels right, music starts on the first beat after it
@@ -20,18 +20,13 @@ Nothing has been played yet. Checklist for the first session:
 - [ ] `HashSignature` doesn't block anything
 - [ ] Several custom songs at once, plus a rebuild with one removed
 
-## 2. Custom cover art and composer portraits
+## 2. Covers and portraits
 
-Feasible without texture compression: the game's "unknown composer" portrait
-(`TRACK_LORE/COMPOSER/T_Unknown_Wellerman`) is an **uncompressed** `PF_B8G8R8A8` `Texture2D` (256×307, one mip,
-stored inline, `NeverStream`).
+Done: cover from an image file or the audio's embedded album art, optional composer portrait (see README).
 
-- [ ] Clone that package per song, replace the pixels, update `SizeX/SizeY`, `ImportedSize` and the bulk data header.
-      Album covers in the game are 1024² DXT5; 512² BGRA (1 MB) should be plenty.
-- [ ] Cover source, in order: `cover.jpg/png` next to the audio → the audio file's embedded album art (FLAC/MP3 usually
-      have one; ffmpeg can extract and scale it to raw BGRA) → template cover.
-- [ ] Optional `composer_image` the same way.
-- [ ] Point `DA_Track.ScoreImage`, `DA_Track.CardImage` and `Map.Icon` at the new textures.
+- [ ] Check in-game: the book page, the track list icon, the results screen
+- [ ] Cover / portrait picker in the song manager UI (drop an image, crop preview)
+- [ ] If uncompressed 512×512 covers look soft or cost too much memory: add BC1/DXT1 encoding for 1024×1024 like the base game
 
 ## 3. Song manager UI
 
@@ -41,6 +36,7 @@ HTML page (no installs, works in any browser), started by `manager.bat`.
 - [ ] Song list: title, composer, duration, BPM, meter, template, build status, enabled/disabled
 - [ ] Add songs by drag & drop / file picker (copies into `songs/`)
 - [ ] Edit metadata (title, composer, texts, year) → writes the sidecar json
+- [ ] Show the cover / portrait, pick or drop a new image
 - [ ] Pick the template from a dropdown (with orchestra description), preview start slider
 - [ ] Beat check: play `beat_check.ogg` in the page, see the beat grid over the waveform
 - [ ] Fix tempo / bar start interactively: tap tempo, click "this is beat 1" (sets `bpm_hint` / `downbeat`)

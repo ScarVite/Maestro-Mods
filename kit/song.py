@@ -4,7 +4,7 @@ import bisect, hashlib, json, math, os, re, statistics, struct, unicodedata, zip
 from collections import Counter
 from pathlib import Path
 
-from . import audio, chart
+from . import audio, chart, texture
 from .uasset import (Package, Reader, export_props, fname, fstr, get, prop, read_props, read_struct_array,
                      set_export_props, write_props, write_struct_array)
 
@@ -13,6 +13,8 @@ TRACK_LIST = 'Maestro/Content/LEVEL/Teatro/DA_Tracks'
 UNKNOWN_COMPOSER = '/Game/UI/Book/Textures/TRACK_LORE/COMPOSER/T_Unknown_Wellerman.T_Unknown_Wellerman'
 COUNT_IN = chart.COUNT_IN
 AUDIO_EXT = {'.flac', '.mp3', '.ogg', '.wav', '.m4a', '.opus', '.aac', '.wma', '.aif', '.aiff'}
+IMAGE_EXT = ('.jpg', '.jpeg', '.png', '.webp')
+IMAGES = {'cover': ('cover', 512, 512), 'composer': ('composer_image', 256, 307)}  # kind: (json key, size like the game's)
 KIT_HASH = hashlib.sha1(b''.join(p.read_bytes() for p in sorted(Path(__file__).parent.glob('*.py')))).hexdigest()
 STRUCTS = {'ScoreBeats': 'ScoreBeat', 'ScoreCues': 'ScoreCue', 'ScoreDynamics': 'ScoreDynamics',
            'ScoreInstruments': 'ScoreInstrument', 'CameraAnchorOverrides': 'CameraAnchorOverride'}
@@ -34,15 +36,16 @@ def make_id(*texts):
     return 'Song' + hashlib.sha1(texts[-1].encode()).hexdigest()[:8]
 
 
-def make_song(audio_path, cfg, base):
-    """Song settings from song.json / sidecar json, falling back to the audio file's tags."""
+def make_song(audio_path, cfg, base, own_folder=False):
+    """Song settings from song.json / sidecar json, falling back to the audio file's tags.
+    `own_folder`: the song has a folder of its own, so generic image names (cover.jpg) belong to it."""
     audio_path = Path(audio_path).resolve()
     if not audio_path.exists(): raise SystemExit(f'audio file not found: {audio_path}')
     tg = audio.tags(audio_path)
     title = cfg.get('title') or tg.get('title') or audio_path.stem
     song = dict(cfg)
     song.update(
-        audio=audio_path, base=Path(base), duration=tg['duration'], title=title,
+        audio=audio_path, base=Path(base), own_folder=own_folder, duration=tg['duration'], title=title,
         composer=cfg.get('composer') or tg.get('composer') or tg.get('artist') or tg.get('album_artist') or 'Unknown',
         year=str(cfg.get('year') or (tg.get('date') or tg.get('year') or '')[:4]),
         description=cfg.get('description') or (f'From "{tg["album"]}".' if tg.get('album') else ''),
@@ -53,6 +56,24 @@ def make_song(audio_path, cfg, base):
                          f'be at most 48 characters and not end in _<number>')
     if song['duration'] < 30: raise SystemExit(f'{audio_path.name}: too short ({song["duration"]:.0f} s, need 30 s)')
     return song
+
+
+def image_source(song, kind):
+    """Image for 'cover' or 'composer': json setting, else an image named like the audio (cover) or
+    '<audio name>.composer.jpg', else cover.jpg / folder.jpg / composer.jpg in the song's own folder,
+    else (cover only) the audio file itself for its embedded album art. None = keep the default."""
+    key = IMAGES[kind][0]
+    if song.get(key):
+        path = song['base'] / song[key]
+        if not path.exists(): raise SystemExit(f'{key} not found: {path}')
+        return path
+    folder, stem = song['audio'].parent, song['audio'].stem
+    names = [stem] if kind == 'cover' else [stem + '.composer']
+    if song.get('own_folder'): names += ['cover', 'folder'] if kind == 'cover' else ['composer']
+    for name in names:
+        for ext in IMAGE_EXT:
+            if (folder / (name + ext)).exists(): return folder / (name + ext)
+    return song['audio'] if kind == 'cover' else None
 
 
 # ---------------- timeline ----------------
@@ -205,6 +226,10 @@ def replace_loudness(pkg, i, times, energy, duration):
     set_export_props(pkg, i, props, out + struct.pack('<i', 3) + intervals)
 
 
+def soft_ref(pkg, props, name, path):
+    if path and get(props, name): get(props, name).value = fname(pkg, path) + fstr('')
+
+
 def edit_texts(props, song, mapping):
     for p_name, key in mapping.items():
         p = get(props, p_name)
@@ -286,7 +311,8 @@ def write_chart(pkg, i, ch, t, info, flat):
 def cache_key(reader, song):
     a = song['audio'].stat()
     beats = song['base'] / song['beats_file'] if song.get('beats_file') else None
-    parts = [KIT_HASH, {k: str(v) for k, v in song.items()}, a.st_size, a.st_mtime_ns,
+    images = [(str(p), p.stat().st_mtime_ns) for p in map(lambda k: image_source(song, k), IMAGES) if p and p != song['audio']]
+    parts = [KIT_HASH, {k: str(v) for k, v in song.items()}, a.st_size, a.st_mtime_ns, images,
              beats.read_text() if beats and beats.exists() else '', os.fstat(reader.f.fileno()).st_size]
     return hashlib.sha1(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
@@ -353,7 +379,17 @@ def build_song(reader, song, build):
     (build / 'clicks.wav').unlink()
     warp = make_warp(info['grid'], info['cut'], t['grid'], COUNT_IN + t['cut'] * t['g'])
 
-    out = {}
+    out, images = {}, {}
+    base_tex = reader.read(texture.TEMPLATE + '.uasset'), reader.read(texture.TEMPLATE + '.uexp')
+    for kind, (_, w, h) in IMAGES.items():  # custom cover / composer portrait as uncompressed textures
+        src = image_source(song, kind)
+        pixels = audio.image_bgra(src, w, h) if src else None
+        if not pixels: continue
+        tex = f'/Game/Mods/{sid}/T_{sid}_{kind.title()}'
+        out[f'Maestro/Content/{tex[6:]}.uasset'], out[f'Maestro/Content/{tex[6:]}.uexp'] = texture.make_texture(*base_tex, tex, pixels, w, h)
+        images[kind] = f'{tex}.{tex.rsplit("/", 1)[1]}'
+        audio.save_png(pixels, w, h, build / f'{kind}.png')
+        print(f'[{sid}] {kind}: {"album art embedded in the audio file" if src == song["audio"] else src.name}')
     for path, pkg in pkgs.items():
         pkg.names = [rename(n) for n in pkg.names]
         new_pkg = rename('/Game/' + path[len('Maestro/Content/'):])
@@ -377,10 +413,12 @@ def build_song(reader, song, build):
                 elif cls == 'TrackAsset':
                     edit_texts(props, song, {'Name': 'title', 'Composer': 'composer', 'ComposerDescription': 'composer_description',
                                              'Year': 'year', 'Description': 'description'})
-                    if get(props, 'CardImage'):  # the game's "unknown composer" silhouette instead of the template's composer
-                        get(props, 'CardImage').value = fname(pkg, UNKNOWN_COMPOSER) + fstr('')
+                    soft_ref(pkg, props, 'ScoreImage', images.get('cover'))
+                    # without a portrait: the game's "unknown composer" silhouette instead of the template's composer
+                    soft_ref(pkg, props, 'CardImage', images.get('composer', UNKNOWN_COMPOSER))
                 else:
                     edit_texts(props, song, {'Name': 'title'})
+                    soft_ref(pkg, props, 'Icon', images.get('cover'))
                     for b in ('bIsReleased', 'bUnlockedByDefault', 'bUnlockedByDefault_Switch'):
                         if get(props, b): get(props, b).extra = 1
                 set_export_props(pkg, i, props, tail)
