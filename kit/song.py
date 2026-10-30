@@ -4,19 +4,38 @@ import bisect, hashlib, json, math, os, re, statistics, struct, unicodedata, zip
 from collections import Counter
 from pathlib import Path
 
-from . import audio, chart, texture
+from . import audio, chart, detect, texture
 from .uasset import (Package, Reader, export_props, fname, fstr, get, prop, read_props, read_struct_array,
                      set_export_props, write_props, write_struct_array)
 
 DEFAULT_TEMPLATE = 'Dvorak_FromTheNewWorld'
 CHOIR_TEMPLATE = 'Prokofiev_BattleIce'  # full orchestra + three choir groups
+# Cue sections of base-game songs that make good templates (from the game data); the template is picked by which
+# of these sections the instrument detection hears. First entry wins ties.
+TEMPLATE_CUES = {
+    'Dvorak_FromTheNewWorld': 'Bassoon Brass Cello Clarinette Cymbals DoubleBass Flute FrenchHorn Oboe Strings Timpani '
+                              'Trombone Trumpet Viola Violin1 Violin2 Violins Woodwinds',
+    'Verdi_DiesIrae': 'Choir_Tutti Bassoon Brass Clarinette DoubleBass Flute FrenchHorn Oboe Picolo Strings Timpani '
+                      'Trombone Trumpet Violin2 Woodwinds',
+    'Prokofiev_BattleIce': 'Choir_Tutti BassDrum Brass Cymbals Flute FrenchHorn Oboe Percussions Picolo Saxophone SnareDrum '
+                           'Trumpet Tuba Viola Violin1 Violin2 Violins Woodwinds',
+    'Orff_CarminaBurana_PlangoVulnera': 'Choir_Tutti Bassoon Cymbals Percussions Piano Trumpet',
+    'SaintSaens_DanseMacabre': 'Bassoon Brass Cello Clarinette Cymbals DoubleBass Flute FrenchHorn Harp Oboe Percussions '
+                               'Picolo Strings Timpani Trombone Trumpet Viola Violin1 Violin2 ViolinSolo Violins Woodwinds Xylophone',
+    'Tchaikovski_SwanLake': 'Bassoon Brass Cello DoubleBass Flute FrenchHorn Harp Oboe Strings Trombone Trumpet Tuba '
+                            'Viola Violin1 Violins Winds',
+    'Prima_SingSingSing': 'Brass Clarinette Drum Piano Saxophone Trombone Trumpet Winds',
+    'DukeEllington_Caravan': 'Brass DoubleBass Drum Piano Saxophone Trombone Trumpet',
+    'Vivaldi_Winter': 'Cello DoubleBass Harpsichord Strings Viola Violin1 Violin2 ViolinSolo Violins',
+}
 TRACK_LIST = 'Maestro/Content/LEVEL/Teatro/DA_Tracks'
 UNKNOWN_COMPOSER = '/Game/UI/Book/Textures/TRACK_LORE/COMPOSER/T_Unknown_Wellerman.T_Unknown_Wellerman'
 COUNT_IN = chart.COUNT_IN
 AUDIO_EXT = {'.flac', '.mp3', '.ogg', '.wav', '.m4a', '.opus', '.aac', '.wma', '.aif', '.aiff'}
 IMAGE_EXT = ('.jpg', '.jpeg', '.png', '.webp')
 IMAGES = {'cover': ('cover', 512, 512), 'composer': ('composer_image', 256, 307)}  # kind: (json key, size like the game's)
-KIT_HASH = hashlib.sha1(b''.join(p.read_bytes() for p in sorted(Path(__file__).parent.glob('*.py')))).hexdigest()
+KIT_HASH = hashlib.sha1(b''.join(p.read_bytes() for p in sorted(Path(__file__).parent.glob('*.py'))  # + learned weights
+                                  + sorted(Path(__file__).parent.glob('*.json')))).hexdigest()
 STRUCTS = {'ScoreBeats': 'ScoreBeat', 'ScoreCues': 'ScoreCue', 'ScoreDynamics': 'ScoreDynamics',
            'ScoreInstruments': 'ScoreInstrument', 'CameraAnchorOverrides': 'CameraAnchorOverride'}
 
@@ -77,20 +96,40 @@ def image_source(song, kind):
     return song['audio'] if kind == 'cover' else None
 
 
-def parse_choir(value, duration):
-    """Choir sections: "1:03-1:22, 2:00-2:30" or [[63, 82], [120, 150]] (seconds) -> sorted, non-overlapping [(start, end)]."""
+def parse_sections(value, duration, name='choir'):
+    """Sections: "1:03-1:22, 2:00-2:30" or [[63, 82], [120, 150]] (seconds) -> sorted, non-overlapping [(start, end)]."""
     if not value: return []
     if isinstance(value, str):
         sec = lambda x: sum(float(p) * 60 ** k for k, p in enumerate(reversed(x.strip().split(':'))))
         try:
             value = [[sec(x) for x in part.split('-')] for part in value.split(',') if part.strip()]
         except ValueError:
-            raise SystemExit(f'"choir": write sections like "1:03-1:22, 2:00-2:30", got "{value}"')
+            raise SystemExit(f'"{name}": write sections like "1:03-1:22, 2:00-2:30", got "{value}"')
     out = []
     for s, e in sorted((float(a), float(b)) for a, b in value):
-        if not 0 <= s < e <= duration + 1: raise SystemExit(f'"choir": section {s:.0f}-{e:.0f} s is outside the song')
+        if not 0 <= s < e <= duration + 1: raise SystemExit(f'"{name}": section {s:.0f}-{e:.0f} s is outside the song')
         if out and s < out[-1][1] + 1: out[-1] = (out[-1][0], max(e, out[-1][1]))  # merge touching sections
         else: out.append((s, e))
+    return out
+
+
+def manual_sections(song):
+    """{family: [(start, end)]} marked by hand (json "sections", and "choir"). They replace the detection for that
+    family, and each section start gets a cue on every difficulty."""
+    out = {f: parse_sections(v, song['duration'], f) for f, v in (song.get('sections') or {}).items()}
+    if 'choir' in song: out['choir'] = parse_sections(song['choir'], song['duration'], 'choir')
+    unknown = sorted(set(out) - set(chart.FAMILIES))
+    if unknown: raise SystemExit(f'"sections": unknown {", ".join(unknown)}; known: {", ".join(chart.FAMILIES)}')
+    return out
+
+
+def editor_sections(det):
+    """Detected sections per family for the editor; relative thresholds (choir: calibrated, see detect.sections)."""
+    out = {}
+    for f, s in det['families'].items():
+        top = sorted(s)[int(0.95 * (len(s) - 1))] if s else 0.0
+        if f == 'choir': out[f] = detect.sections(det, f)
+        elif top >= 0.02: out[f] = detect.sections(det, f, on=max(0.02, 0.4 * top), off=max(0.01, 0.2 * top))
     return out
 
 
@@ -374,21 +413,54 @@ def cache_key(reader, song):
     a = song['audio'].stat()
     beats = song['base'] / song['beats_file'] if song.get('beats_file') else None
     images = [(str(p), p.stat().st_mtime_ns) for p in map(lambda k: image_source(song, k), IMAGES) if p and p != song['audio']]
-    parts = [KIT_HASH, {k: str(v) for k, v in song.items()}, a.st_size, a.st_mtime_ns, images,
+    parts = [KIT_HASH, detect.available(), {k: str(v) for k, v in song.items()}, a.st_size, a.st_mtime_ns, images,
              beats.read_text() if beats and beats.exists() else '', os.fstat(reader.f.fileno()).st_size]
     return hashlib.sha1(json.dumps(parts, sort_keys=True).encode()).hexdigest()
+
+
+def choose_template(det, choir):
+    """The template whose cue sections cover most of what the detection hears (time share per family); a choir
+    template only when there is a choir, since its choir would otherwise sit silent on stage."""
+    if not det: return CHOIR_TEMPLATE if choir else DEFAULT_TEMPLATE
+    heard = {f: sum(v >= 0.3 for v in s) / max(1, len(s)) for f, s in det['families'].items()}
+    heard['choir'] = 0.3 if choir else 0.0
+
+    def cover(T):
+        families = {chart.FAMILY_OF.get(n) for n in TEMPLATE_CUES[T].split()}
+        return sum(p for f, p in heard.items() if f in families) - (0 if choir or 'choir' not in families else 1)
+    return max(TEMPLATE_CUES, key=cover)
 
 
 def build_song(reader, song, build):
     """Returns {pak path: bytes} for one song. Results are cached in build/ until the song or the kit changes."""
     build.mkdir(parents=True, exist_ok=True)
-    T, sid = song.get('template') or (CHOIR_TEMPLATE if song.get('choir') else DEFAULT_TEMPLATE), song['id']
-    choir = parse_choir(song.get('choir'), song['duration'])
+    sid = song['id']
     key, cache = cache_key(reader, song), build / 'assets.zip'
     if cache.exists() and (build / 'cache_key.txt').exists() and (build / 'cache_key.txt').read_text() == key:
         print(f'[{sid}] unchanged, using cached build')
         with zipfile.ZipFile(cache) as z:
             return {n: z.read(n) for n in z.namelist()}
+
+    det = None
+    if detect.available():
+        a = song['audio'].stat()
+        cached = build / f'instruments_{a.st_size}_{a.st_mtime_ns}.json'
+        if not cached.exists(): print(f'[{sid}] detecting instruments (first time for this song: a few minutes)')
+        det = detect.detect(song['audio'], cached)
+    # Hand-marked sections win over the detection (an empty "choir" switches the choir off).
+    manual = manual_sections(song)
+    auto = editor_sections(det) if det else {}
+    raw = {f: list(v) for f, v in det['families'].items()} if det else {}
+    for f, secs in manual.items():
+        if det:
+            det['families'][f] = [float(any(a <= det['start'] + i * det['hop'] <= b for a, b in secs))
+                                  for i in range(len(next(iter(raw.values()))))]
+    choir = manual['choir'] if 'choir' in manual else auto.get('choir', [])
+    T = song.get('template') or choose_template(det, bool(choir))
+    if det:
+        heard = sorted(((sum(v >= 0.3 for v in s) / len(s), f) for f, s in det['families'].items() if s), reverse=True)
+        print(f'[{sid}] heard: ' + ', '.join(f'{f} {p:.0%}' for p, f in heard if p >= 0.05) + f' -> template {T}'
+              + (f"; choir at {', '.join(f'{s // 60:.0f}:{s % 60:02.0f}-{e // 60:.0f}:{e % 60:02.0f}' for s, e in choir)}" if choir else ''))
 
     paths, pkgs = load_template(reader, T)
     info = template_info(pkgs)
@@ -428,8 +500,22 @@ def build_song(reader, song, build):
 
     m = chart.Music(analysis, t['beats'])
     final, t['cut'] = chart.find_ending(m, t['cut'])
-    entries = [next((j for j, b in enumerate(m.beats) if b >= s - 0.25 * t['period']), final) for s, _ in choir]
-    charts, meta = chart.make_charts(m, t['g'], final, t['cut'], info, song.get('meter'), song.get('downbeat'), entries)
+    # the concert ends at the applause: the cut-off (validated until 0.3 s after its end) needs time to be scored,
+    # base songs leave 0.8-3.3 s; with 0.4 s the game never scored it (EvaluatedMaxScore 120 short in the save)
+    t['applause'] = min(max(t['applause'], t['beats'][t['cut'] + 1] + t['pad'] + 1.0), times[-1])
+    starts =[(s, f) for f, secs in manual.items() for s, _ in secs]  # hand-marked: exact
+    if 'choir' not in manual: starts += [(detect.entrance(det, 'choir', s), 'choir') for s, _ in choir]  # detected: snap
+    entries = [(next((j for j, b in enumerate(m.beats) if b >= s - 0.25 * t['period']), final), f) for s, f in sorted(starts)]
+    charts, meta = chart.make_charts(m, t['g'], final, t['cut'], info, song.get('meter'), song.get('downbeat'), entries, det)
+    sec = lambda gi: round(t['grid'][gi] - t['pad'], 2)  # grid index -> time in the song
+    (build / 'editor.json').write_text(json.dumps(dict(
+        duration=song['duration'], template=T, bpm=round(60 / t['period'], 1), meter=meta['meter'],
+        beats=[round(b, 3) for b in t['beats'][:t['cut'] + 1]],
+        downbeats=[round(t['beats'][j], 3) for j in sorted(meta['downbeats']) if j <= t['cut']],
+        loud=[round(x, 1) for x in m.loud[:t['cut'] + 1]],
+        detection=det and dict(start=det['start'], hop=det['hop'], families=raw),
+        auto={f: [list(x) for x in v] for f, v in auto.items()}, manual={f: [list(x) for x in v] for f, v in manual.items()},
+        cues={d: [[sec(i), chart.FAMILY_OF.get(n, 'other'), n] for i, n in ch['cues']] for d, ch in charts.items()})))
     print(f'[{sid}] {60 / t["period"]:.0f} BPM, {meta["meter"]}/4, final chord at {m.beats[final]:.1f} s, '
           f'cut-off at {m.beats[t["cut"]]:.1f} s' + (f', choir: {len(choir)} sections' if choir else ''))
     if choir and not info['choir_cue']: print(f'! [{sid}] template "{T}" has no choir; "choir" only works with a choir template')
@@ -473,7 +559,7 @@ def build_song(reader, song, build):
                     on, off = (0.0, 1.0) if name.endswith('_Idle') else (0.35, 0.0)
                     set_curve(pkg, i, [(0.0, off)] + [k for s, e in choir for k in
                                                       ((s + t['pad'] - 0.4, off), (s + t['pad'], on), (e + t['pad'], on), (e + t['pad'] + 0.2, off))])
-            elif cls == 'ScoreAsset':
+            elif cls == 'ScoreAsset' and path.rsplit('_', 1)[1] in charts:  # (Verdi also has an unused Masterclass chart)
                 write_chart(pkg, i, charts[path.rsplit('_', 1)[1]], t, info, '/FlatScreen/' in path)
             elif cls in ('SoundCue', 'TrackAsset', 'MaestroMapAsset'):
                 props, tail = export_props(pkg, i)

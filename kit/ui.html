@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Maestro song editor</title>
+<style>
+  :root { --bg: #15161a; --panel: #1e2026; --line: #2c2f37; --text: #e6e6e6; --dim: #9aa0aa; --accent: #6ea8ff; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.4 system-ui, sans-serif; background: var(--bg); color: var(--text); display: flex; height: 100vh; }
+  #songs { width: 240px; background: var(--panel); border-right: 1px solid var(--line); overflow-y: auto; }
+  #songs h1 { font-size: 15px; margin: 12px; }
+  .song { padding: 8px 12px; cursor: pointer; border-left: 3px solid transparent; }
+  .song:hover { background: #262932; }
+  .song.active { border-left-color: var(--accent); background: #262932; }
+  .song small { display: block; color: var(--dim); }
+  .song { display: flex; gap: 8px; align-items: flex-start; }
+  .song input { margin-top: 3px; }
+  .song.off { opacity: .45; }
+  #add { margin: 0 12px 12px; width: calc(100% - 24px); }
+  #songs.drop { outline: 2px dashed var(--accent); outline-offset: -6px; }
+  main { flex: 1; display: flex; flex-direction: column; min-width: 0; overflow-y: auto; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  button, select, input { background: #2a2d35; color: var(--text); border: 1px solid #3a3e48; border-radius: 6px; padding: 5px 9px; font: inherit; }
+  button { cursor: pointer; }
+  button.primary { background: var(--accent); color: #0b1020; border-color: var(--accent); }
+  input[type=number] { width: 80px; }
+  label { color: var(--dim); display: flex; gap: 5px; align-items: center; }
+  #time { font-variant-numeric: tabular-nums; min-width: 110px; }
+  #timeline { display: flex; flex: none; }
+  #labels { width: 110px; flex: none; background: var(--panel); border-right: 1px solid var(--line); }
+  #labels div { height: 24px; line-height: 24px; padding: 0 8px; color: var(--dim); font-size: 12px; white-space: nowrap; }
+  #scroll { flex: 1; overflow-x: auto; overflow-y: hidden; position: relative; }
+  canvas { display: block; }
+  #side { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px 16px; padding: 10px 12px;
+          border-top: 1px solid var(--line); background: var(--panel); }
+  #side label { flex-direction: column; align-items: stretch; }
+  #side input, #side select { width: 100%; }
+  #log { white-space: pre-wrap; font: 12px/1.35 ui-monospace, monospace; max-height: 160px; overflow-y: auto; padding: 8px 12px;
+         border-top: 1px solid var(--line); color: var(--dim); }
+  #help { color: var(--dim); font-size: 12px; padding: 4px 12px 8px; }
+  #empty { padding: 40px; color: var(--dim); }
+</style>
+</head>
+<body>
+<nav id="songs"><h1>Songs</h1>
+  <button id="add" title="or drop audio files on this list">+ Add songs</button>
+  <input id="files" type="file" accept="audio/*" multiple hidden>
+</nav>
+<main>
+  <div class="bar">
+    <button id="play">▶ Play</button>
+    <span id="time">0:00.0 / 0:00</span>
+    <label>Zoom <input id="zoom" type="range" min="10" max="200" value="40"></label>
+    <label>Show cues of <select id="diff"><option>Easy</option><option>Medium</option><option>Hard</option><option selected>Expert</option></select></label>
+    <button id="barhere" title="B">Bar starts here</button>
+    <button id="tap" title="T">Tap tempo</button>
+    <span id="tapbpm"></span>
+    <span style="flex:1"></span>
+    <span id="status"></span>
+    <button id="save">Save</button>
+    <button id="build" class="primary">Save &amp; build</button>
+  </div>
+  <div id="help">Drag on an instrument lane to mark where it plays (its start becomes a "point here" cue on every
+    difficulty). Click a marked section to remove it, right-click a lane to go back to what was detected. Click
+    anywhere else to jump there. Keys: Space play/pause,
+    B bar starts here, T tap tempo. Dashed = detected, solid = yours. ▼ = cues of the chosen difficulty (last build).</div>
+  <div id="timeline"><div id="labels"></div><div id="scroll"><canvas id="cv"></canvas></div></div>
+  <div id="side"></div>
+  <div id="log"></div>
+</main>
+<audio id="audio" preload="auto"></audio>
+<script>
+const COLORS = { choir: '#c084fc', timpani: '#fb923c', drums: '#ef4444', cymbals: '#facc15', piano: '#22d3ee', harp: '#a3e635',
+  bass: '#818cf8', strings: '#f59e0b', brass: '#fbbf24', woodwinds: '#34d399', saxophone: '#f472b6', mallets: '#94a3b8', tutti: '#ffffff' };
+const ROW = 24, FIXED = ['Beats', 'Loudness'];
+const $ = id => document.getElementById(id), audio = $('audio'), cv = $('cv'), ctx = cv.getContext('2d');
+let meta = null, song = null, ed = null, settings = {}, dirty = false, taps = [], drag = null;
+
+const fmt = t => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
+const esc = s => String(s ?? '').replace(/[&"<>]/g, c => ({ '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;' })[c]);
+const px = () => Math.min(+$('zoom').value, 32000 / (ed?.duration || audio.duration || 60));  // px per second; canvases max out ~32k px
+function parseSections(v) {  // "1:03-1:22, 2:00-2:30" or [[63, 82]] -> [[63, 82]]
+  if (!v) return [];
+  if (Array.isArray(v)) return v.map(([a, b]) => [+a, +b]);
+  const sec = x => x.trim().split(':').reverse().reduce((s, p, i) => s + parseFloat(p) * 60 ** i, 0);
+  return v.split(',').filter(x => x.trim()).map(p => p.split('-').map(sec));
+}
+const manual = f => f === 'choir' ? (settings.choir != null ? parseSections(settings.choir) : null)
+                                  : (settings.sections && f in settings.sections ? parseSections(settings.sections[f]) : null);
+const shown = f => manual(f) ?? (ed?.auto?.[f] || []);
+function setManual(f, list) {
+  list = list.map(([a, b]) => [Math.round(a * 10) / 10, Math.round(b * 10) / 10]).sort((x, y) => x[0] - y[0]);
+  if (f === 'choir') settings.choir = list;
+  else settings.sections = { ...(settings.sections || {}), [f]: list };
+  changed();
+}
+function changed() { dirty = true; $('status').textContent = 'unsaved changes'; draw(); }
+
+async function loadSongs() {
+  meta = await (await fetch('/api/songs')).json();
+  const nav = $('songs'); nav.querySelectorAll('.song').forEach(e => e.remove());
+  for (const s of meta.songs) {
+    const d = document.createElement('div'); d.className = 'song' + (s.enabled ? '' : ' off'); d.dataset.id = s.id;
+    d.innerHTML = `<input type="checkbox" title="in the game (after the next build)" ${s.enabled ? 'checked' : ''}>
+      <div>${esc(s.title)}<small>${esc(s.composer)} · ${esc(s.audio)}${s.enabled ? (s.built ? '' : ' · not built yet') : ' · disabled'}</small></div>`;
+    d.onclick = () => openSong(s.id);
+    d.querySelector('input').onclick = async e => {  // enable / disable without opening the song
+      e.stopPropagation();
+      await fetch(`/api/settings/${s.id}`, { method: 'POST', body: JSON.stringify({ enabled: e.target.checked ? null : false }) });
+      $('status').textContent = `${s.title} ${e.target.checked ? 'enabled' : 'disabled'}: press "Save & build" to update the game`;
+      s.enabled = e.target.checked; d.classList.toggle('off', !s.enabled);
+      if (song?.id === s.id) song.settings.enabled = s.enabled ? undefined : false, settings.enabled = song.settings.enabled;
+    };
+    nav.appendChild(d);
+  }
+  $('labels').innerHTML = [...FIXED, ...meta.families].map(f => `<div>${f}</div>`).join('');
+  if (meta.songs.length) openSong(song?.id || meta.songs[0].id); else $('side').innerHTML = '<div id="empty">Put audio files into songs/ first.</div>';
+}
+
+async function openSong(id) {
+  if (dirty && !confirm('Discard unsaved changes?')) return;
+  song = meta.songs.find(s => s.id === id); settings = structuredClone(song.settings); dirty = false; $('status').textContent = '';
+  document.querySelectorAll('.song').forEach(e => e.classList.toggle('active', e.dataset.id === id));
+  audio.src = `/api/audio/${id}`;
+  ed = await (await fetch(`/api/editor/${id}`)).json();
+  renderSide(); draw();
+}
+
+function renderSide() {
+  const field = (k, label, type = 'text') =>
+    `<label>${label}<input data-k="${k}" type="${type}" step="any" value="${esc(settings[k])}" placeholder="${esc(song.defaults[k] ?? 'automatic')}"></label>`;
+  const opts = (k, list, label) => `<label>${label}<select data-k="${k}"><option value="">automatic${k === 'template' && ed ? ` (${ed.template})` : ''}</option>` +
+    list.map(v => `<option ${String(settings[k] ?? '') === String(v) ? 'selected' : ''}>${v}</option>`).join('') + '</select></label>';
+  $('side').innerHTML = field('title', 'Title') + field('composer', 'Composer') + field('year', 'Year') +
+    field('description', 'Description') + field('composer_description', 'About the composer') +
+    opts('template', meta.templates, 'Orchestra (template)') + opts('meter', [3, 4], 'Beats per bar') +
+    field('bpm_hint', `Tempo hint (detected ${ed ? ed.bpm : '?'} BPM)`, 'number') +
+    field('downbeat', 'A bar starts at (seconds)', 'number') + field('preview_start', 'Menu preview starts at (seconds)', 'number') +
+    (ed ? '' : '<div id="empty">Not built yet: press "Save &amp; build" once to see beats, instruments and cues.</div>');
+  $('side').querySelectorAll('[data-k]').forEach(el => el.onchange = () => {
+    const v = el.value.trim(), num = el.type === 'number' || el.dataset.k === 'meter';
+    settings[el.dataset.k] = v === '' ? null : num ? +v : v; changed();
+  });
+}
+
+function draw() {
+  const W = Math.max(600, Math.ceil((ed?.duration || audio.duration || 60) * px())), H = ROW * (FIXED.length + (meta?.families.length || 0));
+  if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+  ctx.fillStyle = '#15161a'; ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = '#2c2f37';
+  for (let r = 1; r * ROW < H; r++) { ctx.beginPath(); ctx.moveTo(0, r * ROW + .5); ctx.lineTo(W, r * ROW + .5); ctx.stroke(); }
+  if (ed) {
+    for (const b of ed.beats) { ctx.fillStyle = '#4b5060'; ctx.fillRect(b * px(), 6, 1, ROW - 12); }
+    for (const b of ed.downbeats) { ctx.fillStyle = '#c9ced8'; ctx.fillRect(b * px(), 2, 2, ROW - 4); }
+    ed.loud.forEach((l, j) => {  // loudness per beat
+      const h = Math.max(1, (l + 40) / 40 * (ROW - 4)), x = ed.beats[j] * px(), w = ((ed.beats[j + 1] ?? ed.beats[j] + .5) - ed.beats[j]) * px();
+      ctx.fillStyle = '#3d4352'; ctx.fillRect(x, 2 * ROW - 2 - h, Math.max(1, w - 1), h);
+    });
+  }
+  if (settings.downbeat != null) { ctx.fillStyle = '#6ea8ff'; ctx.fillRect(settings.downbeat * px() - 1, 0, 3, ROW); }
+  meta?.families.forEach((f, i) => {
+    const y = (FIXED.length + i) * ROW, c = COLORS[f] || '#aaa', det = ed?.detection;
+    if (det && det.families[f]) {  // detection strength, relative to this song's range
+      const s = det.families[f], top = Math.max(.05, [...s].sort((a, b) => a - b)[Math.floor(.95 * (s.length - 1))]);
+      s.forEach((v, k) => { ctx.globalAlpha = Math.min(1, v / top) * .45; ctx.fillStyle = c;
+        ctx.fillRect((det.start + (k - .5) * det.hop) * px(), y + 1, det.hop * px(), ROW - 2); });
+      ctx.globalAlpha = 1;
+    }
+    const mine = manual(f) !== null;
+    for (const [a, b] of shown(f)) {
+      ctx.strokeStyle = c; ctx.lineWidth = 2; ctx.setLineDash(mine ? [] : [5, 4]);
+      ctx.strokeRect(a * px() + 1, y + 5, (b - a) * px() - 2, ROW - 10);
+      if (mine) { ctx.globalAlpha = .35; ctx.fillStyle = c; ctx.fillRect(a * px(), y + 5, (b - a) * px(), ROW - 10); ctx.globalAlpha = 1; }
+    }
+    ctx.setLineDash([]); ctx.lineWidth = 1;
+  });
+  for (const [t, fam] of ed?.cues?.[$('diff').value] || []) {  // ▼ cues
+    const r = fam === 'tutti' ? 0 : FIXED.length + meta.families.indexOf(fam);
+    if (r < 0) continue;
+    const x = t * px(), y = r * ROW;
+    ctx.fillStyle = COLORS[fam] || '#fff'; ctx.beginPath(); ctx.moveTo(x - 5, y + 1); ctx.lineTo(x + 5, y + 1); ctx.lineTo(x, y + 10); ctx.fill();
+  }
+  if (drag) { ctx.fillStyle = 'rgba(110,168,255,.3)'; const a = Math.min(drag.t0, drag.t1), b = Math.max(drag.t0, drag.t1);
+    ctx.fillRect(a * px(), drag.row * ROW, (b - a) * px(), ROW); }
+  ctx.fillStyle = '#fff'; ctx.fillRect(audio.currentTime * px(), 0, 2, H);  // playhead
+}
+
+const at = e => { const r = cv.getBoundingClientRect(); return { t: Math.max(0, (e.clientX - r.left) / px()), row: Math.floor((e.clientY - r.top) / ROW) }; };
+cv.onmousedown = e => { if (!song || e.button !== 0) return; const p = at(e); drag = { row: p.row, t0: p.t, t1: p.t }; };
+cv.oncontextmenu = e => {  // right-click: give the lane back to the detection
+  e.preventDefault();
+  const fam = meta?.families[at(e).row - FIXED.length];
+  if (!fam || manual(fam) === null) return;
+  if (fam === 'choir') settings.choir = null;
+  else { const { [fam]: _, ...rest } = settings.sections; settings.sections = Object.keys(rest).length ? rest : null; }
+  changed();
+};
+window.onmousemove = e => { if (drag) { drag.t1 = at(e).t; draw(); } };
+window.onmouseup = e => {
+  if (!drag) return;
+  const d = drag; drag = null;
+  const fam = meta.families[d.row - FIXED.length], a = Math.min(d.t0, d.t1), b = Math.max(d.t0, d.t1);
+  if (fam && b - a > 0.5) setManual(fam, [...shown(fam).filter(([x, y]) => y < a || x > b), [a, b]]);  // mark a section
+  else if (fam && shown(fam).some(([x, y]) => x <= a && a <= y)) setManual(fam, shown(fam).filter(([x, y]) => !(x <= a && a <= y)));
+  else { audio.currentTime = a; draw(); }
+};
+
+$('play').onclick = () => audio.paused ? audio.play() : audio.pause();
+audio.onplay = audio.onpause = () => $('play').textContent = audio.paused ? '▶ Play' : '❚❚ Pause';
+$('zoom').oninput = draw; $('diff').onchange = draw;
+$('barhere').onclick = () => { settings.downbeat = Math.round(audio.currentTime * 100) / 100; renderSide(); changed(); };
+$('tap').onclick = () => {
+  const now = performance.now() / 1000; taps = taps.filter(t => now - t < 3 * 60 / 40).concat(now);
+  if (taps.length < 4) { $('tapbpm').textContent = `tap ${4 - taps.length} more…`; return; }
+  const gaps = taps.slice(1).map((t, i) => t - taps[i]).sort((a, b) => a - b), bpm = Math.round(60 / gaps[gaps.length >> 1]);
+  $('tapbpm').innerHTML = `${bpm} BPM <button id="usebpm">use</button>`;
+  $('usebpm').onclick = () => { settings.bpm_hint = bpm; renderSide(); changed(); };
+};
+window.onkeydown = e => {
+  if (e.target.tagName === 'INPUT') return;
+  if (e.code === 'Space') { e.preventDefault(); $('play').click(); }
+  if (e.code === 'KeyB') $('barhere').click();
+  if (e.code === 'KeyT') $('tap').click();
+};
+
+async function addFiles(files) {  // copy dropped / picked audio files into songs/
+  for (const f of files) {
+    $('status').textContent = `adding ${f.name}…`;
+    const r = await (await fetch(`/api/upload/${encodeURIComponent(f.name)}`, { method: 'POST', body: f })).json();
+    $('status').textContent = r.error || `added ${r.added}: press "Save & build" to build it`;
+  }
+  dirty = false; await loadSongs();
+}
+$('add').onclick = () => $('files').click();
+$('files').onchange = e => addFiles(e.target.files);
+$('songs').ondragover = e => { e.preventDefault(); $('songs').classList.add('drop'); };
+$('songs').ondragleave = () => $('songs').classList.remove('drop');
+$('songs').ondrop = e => { e.preventDefault(); $('songs').classList.remove('drop'); addFiles(e.dataTransfer.files); };
+
+async function save() {
+  const changes = {};
+  for (const k of ['enabled', 'title', 'composer', 'composer_description', 'description', 'year', 'template', 'meter',
+                   'bpm_hint', 'downbeat', 'preview_start', 'choir', 'sections'])
+    if (JSON.stringify(settings[k] ?? null) !== JSON.stringify(song.settings[k] ?? null)) changes[k] = settings[k] ?? null;
+  const r = await (await fetch(`/api/settings/${song.id}`, { method: 'POST', body: JSON.stringify(changes) })).json();
+  song.settings = r.settings; settings = structuredClone(r.settings); dirty = false;
+  $('status').textContent = `saved to ${r.saved}`;
+}
+$('save').onclick = save;
+$('build').onclick = async () => {
+  if (dirty) await save();
+  await fetch('/api/build', { method: 'POST' });
+  $('status').textContent = 'building…';
+  const poll = setInterval(async () => {
+    const s = await (await fetch('/api/build')).json();
+    $('log').textContent = s.log; $('log').scrollTop = 1e9;
+    if (!s.running) { clearInterval(poll); $('status').textContent = 'built'; const id = song.id; song = null; await loadSongs(); openSong(id); }
+  }, 1000);
+};
+
+(function tick() {  // playhead + auto-scroll
+  if (song) {
+    $('time').textContent = `${fmt(audio.currentTime)} / ${fmt(audio.duration || ed?.duration || 0)}`;
+    if (!audio.paused) { const sc = $('scroll'), x = audio.currentTime * px();
+      if (x < sc.scrollLeft || x > sc.scrollLeft + sc.clientWidth - 40) sc.scrollLeft = x - 80; draw(); }
+  }
+  requestAnimationFrame(tick);
+})();
+loadSongs();
+</script>
+</body>
+</html>

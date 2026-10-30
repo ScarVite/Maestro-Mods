@@ -6,7 +6,12 @@ flat-screen, a full orchestra on stage, and gestures that follow the music.
 **Drop a `.flac` / `.mp3` onto `build.bat` → start the game → the song is in the track list.**
 
 - Gestures follow the song's beat and meter with real conducting patterns. Accents land on the big hits,
-  crescendos on real swells, and section cues on instrument entrances.
+  crescendos on real swells.
+- **You point at what you hear**: an instrument-recognition model (optional, `setup.bat`) detects choir, drums,
+  timpani, cymbals, piano, harp, bass, strings, brass, woodwinds, saxophone and mallets. Cues point at the
+  section that comes in, the choir sings where the song has one, and the orchestra is picked to match.
+- **Editor** (`editor.bat`): listen to a song, see beats / instruments / cues on a timeline and fix anything by
+  dragging.
 - Density per difficulty is matched to the base game's own charts.
 - Musicians play in time with your song. Volume is matched to the base game's music.
 - The song's album art becomes its cover in the game's book.
@@ -21,6 +26,9 @@ flat-screen, a full orchestra on stage, and gestures that follow the music.
 1. Install [Python](https://www.python.org/downloads/) (tick "Add python.exe to PATH") and ffmpeg
    (`winget install Gyan.FFmpeg` or `scoop install ffmpeg`).
 2. Clone or copy this folder anywhere.
+3. Optional but recommended: double-click **`setup.bat`** once. It installs the instrument recognition (PyTorch CPU +
+   Hugging Face transformers + the AST AudioSet model, ~650 MB) into `.venv/` inside this folder; nothing else on the
+   PC changes. Without it, builds still work and cues are guessed from frequency bands.
 
 ## Adding songs
 
@@ -40,6 +48,42 @@ To remove a song, delete it from `songs/` and build again. To uninstall everythi
 **Rebuild after game updates**: the pak contains a copy of the game's track list.
 
 > If songs don't show up, move the pak one folder up, directly into `...\Content\Paks\`.
+
+## Instrument detection and the editor
+
+With `setup.bat` done, the first build of a song listens to it in 10-second windows (a few minutes per song on a CPU,
+cached afterwards) and prints what it heard, e.g. `heard: brass 19%, choir 18%, timpani 2% -> template Verdi_DiesIrae;
+choir at 0:04-1:39, 3:26-4:07`. From that:
+
+- **Cues** point at an instrument family at a bar start (drums → snare/bass drum/percussion, timpani, choir, piano,
+  brass → trumpets/horns, strings, woodwinds, …), using the sections the chosen orchestra has. *Which* family is
+  chosen was learned from the base game's own 1838 cues (`tools/train_cues.py`): on songs it has never seen it picks
+  the designers' family 44 % of the time (always the loudest: 40 %; the old hand-made rule: 32 %). In whole charts,
+  cues on the same family as the official ones went from 31 % to 34 % (and 25 % to 29 % of the official cues matched).
+- **Choir** sections are found automatically: the choir on stage sings there and you're cued when it comes in.
+- **The orchestra** (the *template*) is picked to cover what's heard: choir → Verdi/Prokofiev, choir + piano → Orff,
+  drum kit + piano + sax → big band, harp → Danse Macabre/Swan Lake, otherwise Dvořák.
+
+**What the template is:** a custom song can't bring its own stage, musicians or animations (those need Unreal
+Engine), so each song is built as a copy of one base-game song: its orchestra on stage, the musicians and their
+playing motions (re-timed to your song), the names of the sections you can cue, camera and sound setup. Music, chart,
+texts and cover are replaced with yours. It is picked automatically. Set `"template"` in the song's json or in the
+editor only to change the choice.
+
+**`editor.bat`** opens the song editor in your browser (it runs locally, nothing goes online):
+
+- **Library**: all songs in `songs/`. **+ Add songs** (or drop audio files on the list) copies them into `songs/`;
+  the checkbox switches a song **on/off** (off = stays in `songs/`, left out of the game at the next build; with
+  every song off, the build removes the mod). Title, composer, year, description and composer text are editable
+  per song.
+- Play the song and watch the timeline: beats (bar starts brighter), loudness, one lane per instrument family with
+  the detected strength, dashed = detected sections, ▼ = cues of the chosen difficulty.
+- **Drag** on a lane to mark where an instrument plays: its start becomes a "point here" cue on every difficulty.
+  **Click** a marked section to remove it, **right-click** a lane to go back to what was detected.
+- **B** = "a bar starts here" (at the playhead), **T** = tap the tempo, Space = play/pause; plus orchestra,
+  beats per bar, texts.
+- **Save & build** writes your changes into the song's json and runs the normal build; the timeline then shows the
+  new result.
 
 ## Cover and composer portrait
 
@@ -69,6 +113,7 @@ Put a json file next to the audio with the same name (`songs/My Song.json` for `
   "downbeat": 6.3,
   "preview_start": 60,
   "choir": "1:03-1:22, 3:10-3:40",
+  "sections": {"drums": "0:30-1:10", "piano": [[95, 130]]},
   "cover": "my cover.png",
   "composer_image": "soken.jpg"
 }
@@ -79,8 +124,10 @@ Put a json file next to the audio with the same name (`songs/My Song.json` for `
 | `title`, `composer`, `composer_description`, `description`, `year` | Text in the game's book. Defaults come from the file's tags. |
 | `id` | Internal name (default: made from the title). Letters/digits/`_`, must start with a letter and must not end in `_<number>`. |
 | `audio` | In a `song.json`: the audio file, if the folder holds more than one. |
-| `template` | Base-game song whose orchestra and musician motions are used (default `Dvorak_FromTheNewWorld`, full symphony orchestra; with `choir`: `Prokofiev_BattleIce`, orchestra + choir). Run `python maestro_mods.py templates` for the list. Vivaldi *Winter* is strings and harpsichord. |
-| `choir` | Where a choir sings, e.g. `"1:03-1:22, 3:10-3:40"` (or `[[63, 82], [190, 220]]` in seconds). The choir on stage sings only there, and every difficulty cues you to point at it when it comes in. Without it the choir stays silent. |
+| `template` | Base-game song whose orchestra and musician motions are used. Default: picked from the instrument detection (see above); without it `Dvorak_FromTheNewWorld`, or `Prokofiev_BattleIce` with `choir`. Run `python maestro_mods.py templates` for the list. Vivaldi *Winter* is strings and harpsichord. |
+| `choir` | Where a choir sings, e.g. `"1:03-1:22, 3:10-3:40"` (or `[[63, 82], [190, 220]]` in seconds). Replaces the detection: the choir on stage sings only there, and every difficulty cues you to point at it when it comes in. `""` = no choir. Without it (and without the model) the choir stays silent. |
+| `enabled` | `false` = keep the song in `songs/` but leave it out of the game (the editor's checkbox). |
+| `sections` | Where other instruments play, same format, per family: `choir timpani drums cymbals piano harp bass strings brass woodwinds saxophone mallets`. Replaces the detection for that family; each section start becomes a cue on every difficulty. Easiest to set with the editor. |
 | `bpm_hint` | Tempo you want to conduct, if the detected one is half or double what you expect (the gesture density per difficulty adapts either way). |
 | `meter` | `3` for waltz-like music, `4` otherwise. Detected automatically. |
 | `downbeat` | Time in seconds of any "1" of a bar, if the detected bar start is off. |
@@ -107,6 +154,15 @@ The build log shows what each difficulty got, e.g.:
     Expert  117 gestures/min (59 two-hand, 109 accents, 36 soft), 75 cues, 12 Sustain, 5 Decrescendo, 12 Crescendo, 5 Contain, 1 Cut
 ```
 
+## Telling me how a song played (`record.bat`)
+
+The game writes no log, but its save game keeps, per song and difficulty, score, accuracy, stars, play count and how
+many of the chart's points the game actually evaluated. **Double-click `record.bat` before playing**, play, then
+press Enter in its window and type a few notes on what felt off. It writes `sessions/<date>/report.md` (plus the
+save before/after as JSON): what you played, the results, and for custom songs whether points went unscored or you
+played an older build than the one installed. The folder holds no audio or game files, so it can be committed and
+shared. `python tools/record.py --check` tests the scoring formula against base-game songs.
+
 ## How the gameplay is generated
 
 | | Easy | Medium | Hard | Expert |
@@ -118,6 +174,8 @@ The build log shows what each difficulty got, e.g.:
 | Dynamics | crescendos | + decrescendos | + sustains, quiet "contain" passages | more of everything |
 | Section cues per minute | 10 | 13 | 20 | 24 |
 
+- **Points** as in the game's scoring settings: 40 per gesture, 60 per cue, per beat of a dynamic 30 (crescendo,
+  decrescendo), 20 (sustain, contain) or 60 (cut-off). Gestures must hit within ±0.2 s, cues within ±0.5 s.
 - **Start**: every difficulty opens with a **two-hand Down** on the first audible beat, after an 8-beat count-in.
 - **Pattern**: the classical conducting figures, Down–Left–Right–Up in 4/4 and Down–Right–Up in 3/4. The beat follows
   the song's tempo as it changes (sections, speeding up), and bar start and meter are detected from the audio.
@@ -125,12 +183,14 @@ The build log shows what each difficulty got, e.g.:
 - **Accents** go on the strongest hits, preferring the "1" of the bar. Two hands go on the loudest.
 - **Crescendo / decrescendo** go where the music really gets ≥ 6 dB louder or softer within a few beats.
   **Sustain** goes on held chords, **Contain** on the quietest passages, and the final **cut-off** on the beat where
-  the sound stops (not on the reverb tail), with the last two beats held.
+  the sound stops (not on the reverb tail), with the last two beats held. The applause follows at least 1 s later:
+  the concert ends there, and a cut-off too close to it is never scored.
 - **One hand at a time**: the off hand does dynamics and cues, so like in the base game there is never a two-hand
   gesture or a cue during a crescendo/sustain/contain, and never a cue on the same beat as a two-hand gesture.
-- **Cues** point at the section whose register enters or stands out: low → cellos, basses, timpani, bassoons;
-  high → flutes, violins, cymbals; loud entrances across the board → *Tutti*.
-  Only sections that exist in the template's orchestra are used. Choirs are only cued where `choir` says they sing.
+- **Cues** point at the instrument family the model hears coming in (see above); without the model, at the section
+  whose register enters (low → cellos, basses, timpani; high → flutes, violins, cymbals); loud entrances of
+  everything → *Tutti*. Only sections that exist in the template's orchestra are used. Your marked sections and
+  the choir's entrances are cued on every difficulty, and the base game's hand rules make way for them.
 - **Anchor**: the spot where gestures appear turns towards the section being cued (left/centre/right of the stage,
   using the angles the template uses for that section), at most every 8 seconds.
 - **Flat-screen** mode gets the same chart plus camera changes every few bars.
@@ -139,8 +199,9 @@ Details and the statistics behind these numbers are in [TECHNICAL.md](TECHNICAL.
 
 ## Limitations
 
-- Cues are chosen by frequency range, not by recognising instruments, so a cue may point at the horns when the cellos play.
-- Choirs aren't detected automatically: mark them with `choir`.
+- Instrument recognition hears families (strings, brass, choir, drums, …), not single instruments: whether a brass cue
+  goes to the trumpets or the horns is a guess. Fix anything in the editor.
+- The first build of a song with the model takes a few minutes on a CPU (cached afterwards).
 - Songs with very free tempo (rubato) are tracked less precisely; `beats_file` gives full control.
 - Songs without any image keep the template's cover. Musicians use the template's motions, re-timed to your song.
 - Custom songs don't post to Steam leaderboards and don't award achievements (on purpose).
@@ -152,6 +213,7 @@ Details and the statistics behind these numbers are in [TECHNICAL.md](TECHNICAL.
 python maestro_mods.py build [audio files...]   add files to songs/, build all, install
 python maestro_mods.py build --out dist         write the pak to dist/ instead of the game folder
 python maestro_mods.py templates                list templates
+python maestro_mods.py ui                       the song editor
   --game "D:\SteamLibrary\steamapps\common\Maestro"   if auto-detection fails
 ```
 
@@ -159,15 +221,25 @@ python maestro_mods.py templates                list templates
 
 ```
 build.bat           double-click / drop files here
-maestro_mods.py     command line: song discovery, build, verify, install
+editor.bat          song editor in the browser
+record.bat          play-session report from the save game (sessions/)
+setup.bat           one-time install of the instrument recognition into .venv/
+maestro_mods.py     command line: song discovery, build, verify, install, editor
 kit/chart.py        gameplay generator (patterns, accents, dynamics, cues, camera)
 kit/song.py         song builder: clone template, audio, charts, animation warp, texts, cache
+kit/detect.py       instrument recognition (AST AudioSet model), choir sections, entrances
+kit/cue_model.py    which family a cue points at, learned from the base game (weights: cue_model.json)
+kit/save.py         reads the game's save (scores, accuracy, stars, play counts)
+kit/ui.py, ui.html  the song editor (local web page)
 kit/audio.py        ffmpeg encoding, tags, loudness, images; beat tracking and band analysis
 kit/texture.py      uncompressed UI textures (covers, portraits)
 kit/uasset.py       UE 4.27 cooked package reader/writer (tagged properties)
 kit/pak.py          pak v11 reader/writer
 kit/verify.py       post-build checks
 tools/evaluate.py   scores the generator against the base game's own charts (see TECHNICAL.md)
+tools/detect_base.py, train_cues.py   instrument detection on all base songs, cue model training
+tools/record.py     play-session recorder (record.bat)
+sessions/           play-session reports
 songs/              your audio (+ optional json); audio is git-ignored
 build/              per-song cache and check files (git-ignored)
 TECHNICAL.md        game internals, file formats, algorithms, test results

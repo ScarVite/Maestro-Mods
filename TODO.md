@@ -16,14 +16,16 @@ First play test (gaming PC): pak loads, title/composer/cover show, music plays. 
 - [ ] Ending: cut-off when the sound stops, no gestures after the music
 - [ ] Choir: sings and gets cued only in the `choir` sections (choir template)
 - [ ] Failing (playing badly) switches to the fail-mode audio
-- [ ] End of song: applause, results screen, score saved, no problem from the `None` leaderboard/achievement tag
+- [x] End of song: applause, results screen, score saved (seen in the save game)
+- [ ] Cut-off scored now: `record.bat` report shows no "points never evaluated" (was 120 short before the applause fix)
 - [ ] Several custom songs at once, plus a rebuild with one removed
 
 ## 2. Covers and portraits
 
 Done: cover from an image file or the audio's embedded album art, optional composer portrait (see README).
 
-- [ ] Check in-game: the book page, the track list icon, the results screen
+- [x] Cover shows in-game
+- [ ] Check the results screen
 - [ ] Cover / portrait picker in the song manager UI (drop an image, crop preview)
 - [ ] If uncompressed 512×512 covers look soft or cost too much memory: add BC1/DXT1 encoding for 1024×1024 like the base game
 
@@ -40,22 +42,18 @@ Stages (venues) are player-chosen cosmetics (`DA_Venues`: Basic, Jazz Street, Ve
 to songs, so custom songs already play on whichever stage is selected. New stages would need cooked 3D levels
 (Unreal Editor): out of scope.
 
-## 3. Song manager UI
+## 3. Song editor (`editor.bat`)
 
-A small local UI so nobody has to touch json or the command line. Preferably a stdlib `http.server` serving one
-HTML page (no installs, works in any browser), started by `manager.bat`.
+Done: song library (add by drop/picker, enable/disable, texts), playback with a timeline (beats, bar starts, loudness, one lane per instrument family with the
+detection, cues per difficulty), drag to mark instrument sections, bar start (B), tap tempo (T), template / meter /
+texts, save into the song's json, "Save & build" with live log.
 
-- [ ] Song list: title, composer, duration, BPM, meter, template, build status, enabled/disabled
-- [ ] Add songs by drag & drop / file picker (copies into `songs/`)
-- [ ] Edit metadata (title, composer, texts, year) → writes the sidecar json
 - [ ] Show the cover / portrait, pick or drop a new image
-- [ ] Mark choir sections while listening (writes `choir`)
-- [ ] Pick the template from a dropdown (with orchestra description), preview start slider
-- [ ] Beat check: play `beat_check.ogg` in the page, see the beat grid over the waveform
-- [ ] Fix tempo / bar start interactively: tap tempo, click "this is beat 1" (sets `bpm_hint` / `downbeat`)
-- [ ] Enable/disable songs without deleting them
-- [ ] "Build & install" button with live log and the per-difficulty summary
-- [ ] Show where the pak was installed; "uninstall all" button
+- [ ] Move / resize marked sections by dragging their edges (now: remove and draw again)
+- [ ] Show the gestures and dynamics of a difficulty, not only the cues
+- [ ] Move or delete single cues (now: mark sections; automatic cues follow the detection)
+- [ ] Remove a song from the library (now: delete the file in `songs/`)
+- [ ] Waveform instead of per-beat loudness bars
 
 ## 4. Chart quality
 
@@ -66,15 +64,20 @@ HTML page (no installs, works in any browser), started by `manager.bat`.
 - [ ] Very free tempo (Swan Lake: 30 % beats on grid): tap-along mode in the UI to record beats
 - [ ] Tempo changes / rubato: piecewise tempo prior, or a semi-automatic tap-along mode
 - [ ] Phrase detection (repetition / novelty) to place cues, camera changes and dynamics on phrase boundaries
-- [ ] Instrument-aware cues (spectral templates for brass / strings / woodwinds / percussion) instead of register only
-- [ ] Automatic choir detection (vocal classifier) instead of hand-marked `choir` sections
-- [ ] Musician `Idle` curves from the music (sections rest when their register is silent), like the choir now
+- [x] Instrument-aware cues and automatic choir detection (AST AudioSet model, `setup.bat`)
+- [x] Cue family learned from the base game's 1838 cues (`tools/train_cues.py`, 44 % vs 32 % on unseen songs)
+- [ ] Learn *when* to cue too (now: hand-made strength score), e.g. a per-beat model over the same features
+- [ ] Learn the other choices from the base charts the same way: accents, dynamics placement, two-hand gestures
+- [ ] Single instruments inside a family (trumpet vs horn, violin vs cello): a model trained on orchestral stems,
+      or source separation (e.g. Demucs) before tagging
+- [ ] Musician `Idle` curves from the detection (strings rest when no strings are heard), like the choir now
+- [ ] Faster detection: GPU PyTorch when available, or a smaller frame-level model (PANNs) in one pass
 - [ ] `Fermata` dynamics on long held notes (exists in the game, unused by base charts; test how the game handles it)
 - [ ] Smarter fail-mode audio (pitch drift + tempo wobble instead of a plain vibrato)
 
 ## 5. Fitting in
 
-- [ ] Auto-pick the template: choir detected → Prokofiev / Orff, strings only → Vivaldi, big band / swing → Caravan / Sing Sing Sing, else Dvořák
+- [x] Auto-pick the template from the instrument detection (`song.choose_template`)
 - [ ] Own section in the book for custom songs (a `ContentPackage` like the DLCs; would need an `AssetRegistry.bin` patch)
 - [ ] Localised texts (FText per culture) for title/description
 - [ ] Per-song volume trim (`gain_db`) on top of the automatic loudness match
@@ -82,6 +85,9 @@ HTML page (no installs, works in any browser), started by `manager.bat`.
 ## 6. Convenience & robustness
 
 - [ ] Watch mode: rebuild automatically when files appear in `songs/`
+- [x] Play-session report from the save game (`record.bat`)
+- [ ] Live data while playing (hits / misses per event): the game keeps them only in memory (`ScoreSessionStats`),
+      so this would need reading the process memory or a UE4SS-style script mod
 - [ ] Warn when the game was updated since the last build (pak size/date changed) and rebuild everything
 - [ ] Share "song packs" without audio: `song.json` + beats/chart files + audio fingerprint, so others rebuild with their own copy
 - [ ] Linux / Steam Deck: find the Steam library on Linux, test the pak under Proton

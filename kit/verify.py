@@ -14,17 +14,23 @@ def _check_chart(pkg, props):
     v = get(props, 'Beats').value
     beats = struct.unpack_from('<%df' % struct.unpack_from('<i', v)[0], v, 4)
     if any(b2 <= b1 for b1, b2 in zip(beats, beats[1:])): yield 'beats not increasing'
+    last = 0.0
     for name, fields in INDEX_FIELDS.items():
         p = get(props, name)
         for it in (read_struct_array(pkg, p.value)[1] if p else []):
             idx = [struct.unpack('<i', get(it, f).value)[0] for f in fields if get(it, f)]
             if any(not 0 <= x < len(beats) for x in idx): yield f'{name} index out of range'
             if len(idx) == 2 and idx[0] > idx[1]: yield f'{name} span ends before it starts'
+            if name in ('ScoreBeats', 'ScoreCues', 'ScoreDynamics') and idx and max(idx) < len(beats):
+                last = max(last, beats[max(idx)])
             if name == 'ScoreBeats':
                 tokens, kind = get(it, 'Tokens').value[4:], get(it, 'TokenType').value[0]
                 # One token = Normal/Low gesture; two (two hands) or three tokens are always accents.
                 if not 1 <= len(tokens) <= 3 or max(tokens) > 5 or (kind == 2) != (len(tokens) > 1) or kind > 2:
                     yield f'invalid gesture {list(tokens)} type {kind}'
+    applause = get(props, 'ApplauseTime')
+    # the concert ends at the applause: base songs leave >= 0.8 s after the last scored event, 0.4 s lost the cut-off
+    if applause and last + 0.75 > struct.unpack('<f', applause.value)[0]: yield 'cut-off too close to the applause'
 
 
 def _check_curve(pkg, props):

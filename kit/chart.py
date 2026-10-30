@@ -7,6 +7,8 @@ Beat j = j-th beat of the song (original audio time). Grid index = position in t
 import math, statistics
 from collections import Counter
 
+from .detect import at as detect_at, rise as detect_rise
+
 UP, DOWN, LEFT, RIGHT, DOWNLEFT, DOWNRIGHT = range(6)  # EScoreToken
 NORMAL, LOW, ACCENT = range(3)                         # EScoreTokenType
 PATTERNS = {4: (DOWN, LEFT, RIGHT, UP), 3: (DOWN, RIGHT, UP)}  # classical conducting patterns
@@ -35,6 +37,24 @@ SECTION_BAND = {
 }
 TUTTI = ('Tutti', 'Choir_Tutti')
 SILENT = -35.0  # dB below the loudest beat: treated as rest
+
+# The game's cue sections by instrument family (the families detect.py recognises), most typical name first.
+FAMILIES = {
+    'choir': ('Choir_Tutti', 'Choir_Center', 'Choir_Left', 'Choir_Right'),
+    'timpani': ('Timpani',),
+    'drums': ('Drum', 'SnareDrum', 'BassDrum', 'Percussions'),
+    'cymbals': ('Cymbals', 'Triangle'),
+    'piano': ('Piano', 'Harpsichord'),
+    'harp': ('Harp',),
+    'bass': ('DoubleBass', 'Doublebass', 'Cello', 'Tuba'),
+    'strings': ('Strings', 'Violins', 'Violin1', 'Violin2', 'Viola', 'ViolinSolo', 'Cello'),
+    'brass': ('Brass', 'FrenchHorn', 'Trumpet', 'Trombone', 'Tuba'),
+    'woodwinds': ('Woodwinds', 'Winds', 'Flute', 'Oboe', 'Clarinette', 'Bassoon', 'Picolo'),
+    'saxophone': ('Saxophone',),
+    'mallets': ('Xylophone',),
+}
+FAMILY_OF = {name: f for f, names in reversed(FAMILIES.items()) for name in names}  # first family listed wins
+FAMILY_OF.update(Tutti='tutti')
 
 
 def db(e):
@@ -146,15 +166,52 @@ def find_dynamics(m, end, caps, minutes):
     return out
 
 
-def find_cues(m, end, names, rate, minutes, pos, free):
-    """At bar and half-bar starts where `free(beat)`, point at the section whose register rises / stands out most;
-    Tutti when all rise."""
+def family_candidates(m, end, names, pos, free, det):
+    """(score, beat, family) at bar/half-bar starts from the instrument detection: the family that enters (window
+    after the beat vs window before) or stands out most; Tutti when three or more enter together at a loud moment.
+    Each family is judged against its own range in the song (95th percentile), since instruments inside a full
+    orchestra get small probabilities; families that never reach 0.02 count as absent. Which family a cue points
+    at comes from the model learned on the base game's charts (kit/cue_model.json) when it is there."""
+    from . import cue_model  # imports chart itself
+    scale = {}
+    for f, s in det['families'].items():
+        top = sorted(s)[int(0.95 * (len(s) - 1))] if s else 0.0
+        if top >= 0.02: scale[f] = max(top, 0.05)
+    half = det.get('win', 10.24) / 2
+    at = lambda f, t: detect_at(det, f, t) / scale[f]
+    pools = {f: [n for n, _ in names.most_common() if n in FAMILIES[f]] for f in FAMILIES if f != 'choir' and f in scale}
+    pools = {f: p for f, p in pools.items() if p}
+    if not pools: return [], pools
+    med = {f: statistics.median(at(f, b + half) for b in m.beats[:end]) for f in pools}
+    prep = cue_model.prepare(det)
+    cand = []
+    for j in range(4, end):
+        if pos.get(j) not in (0, 2) or m.loud[j] < -30 or not free(j): continue
+        t = m.beats[j]
+        level = {f: at(f, t + half) for f in pools}
+        rise = {f: detect_rise(det, f, t) / scale[f] for f in pools}
+        bonus = 0.1 if pos[j] == 0 else 0.0  # prefer downbeats
+        if 'Tutti' in names and m.loud[j] > -6 and sum(r >= 0.1 for r in rise.values()) >= 3:
+            cand.append((sum(rise.values()) + bonus, j, 'tutti'))
+            continue
+        score = {f: rise[f] + 0.3 * (level[f] - med[f]) for f in pools if level[f] >= 0.3}
+        if score:  # strength of the moment: hand-made rule; the family: learned (44% vs 32% on unseen songs)
+            learned = cue_model.scores(prep, list(pools), t)
+            f = max(learned or score, key=(learned or score).get)
+            cand.append((max(score.values()) + bonus, j, f))
+    return cand, pools
+
+
+FILL_WITH_BANDS = True  # with detection: fill the remaining cue quota with frequency-band guesses (ranked below)
+
+
+def band_candidates(m, end, names, pos, free):
+    """(score, beat, band) at bar/half-bar starts: the register (frequency band) that rises / stands out most."""
     known = set(n for b in SECTION_BAND.values() for n in b)
     groups = {b: [n for n, _ in names.most_common() if n in SECTION_BAND[b]] for b in SECTION_BAND}
     groups[1] += [n for n, _ in names.most_common() if n not in known and n not in TUTTI]  # unknown → mid register
-    tutti = [n for n in TUTTI if n in names]
     usable = [b for b in groups if groups[b]]
-    if not usable or end < 8: return []
+    if not usable: return [], {}
     nearest = {b: min(usable, key=lambda u: abs(u - b)) for b in groups}
     med = [statistics.median(m.band[b][:end]) for b in range(4)]
     cand = []
@@ -163,13 +220,29 @@ def find_cues(m, end, names, rate, minutes, pos, free):
         rise = [m.band[b][j] - statistics.mean(m.band[b][j - 4:j]) for b in range(4)]
         score = [rise[b] + 0.5 * (m.band[b][j] - med[b]) for b in range(4)]
         bonus = 2.0 if pos[j] == 0 else 0.0  # prefer downbeats
-        if tutti and m.loud[j] > -6 and sum(r >= 2 for r in rise) >= 3:
+        if 'Tutti' in names and m.loud[j] > -6 and sum(r >= 2 for r in rise) >= 3:
             cand.append((sum(rise) + bonus, j, 'tutti'))
         else:
             b = max(range(4), key=lambda b: score[b])
             cand.append((score[b] + bonus, j, nearest[b]))
+    return cand, groups
+
+
+def find_cues(m, end, names, rate, minutes, pos, free, det=None):
+    """At bar and half-bar starts where `free(beat)`, point at a section: with instrument detection (`det`) the
+    family that enters or stands out, then (FILL_WITH_BANDS) the section whose register rises / stands out most."""
+    tutti = [n for n in TUTTI if n in names]
+    if end < 8: return []
+    cand, groups = [], {}
+    if det:
+        found, groups = family_candidates(m, end, names, pos, free, det)
+        cand = [(1, s, j, f) for s, j, f in found]  # detected families rank first
+    if not det or FILL_WITH_BANDS:
+        found, bands = band_candidates(m, end, names, pos, free)
+        cand += [(0, s, j, b) for s, j, b in found]
+        groups.update(bands)
     picked, cap = [], int(rate * minutes + 0.5)
-    for _, j, b in sorted(cand, reverse=True):
+    for _, _, j, b in sorted(cand, reverse=True):
         if len(picked) >= cap: break
         if any(abs(j - pj) < 2 or abs(m.beats[j] - m.beats[pj]) < 1.5 for pj, _ in picked): continue
         picked.append((j, b))
@@ -202,10 +275,11 @@ def anchor_moves(cues, start, table, m, min_gap=8.0):
     return out
 
 
-def make_charts(m, g, final, cut, info, meter=None, downbeat=None, choir=()):
+def make_charts(m, g, final, cut, info, meter=None, downbeat=None, entries=(), det=None):
     """Charts for all difficulties. `final` / `cut` = beats of the final chord and its cut-off (find_ending);
-    `downbeat` (seconds) pins the bar phase; `choir` = beats where a choir enters (cued on every difficulty).
-    Returns (charts, meta)."""
+    `downbeat` (seconds) pins the bar phase; `entries` = [(beat, family)] entrances cued on every difficulty
+    (hand-marked sections, detected choir);
+    `det` = instrument detection (detect.py) for section cues. Returns (charts, meta)."""
     gi = lambda j, half=0: COUNT_IN + j * g + half
     last = final  # gestures stop at the final chord, which is held (Sustain) until the cut-off
     meter, phase = detect_meter(m, last, meter)
@@ -237,7 +311,13 @@ def make_charts(m, g, final, cut, info, meter=None, downbeat=None, choir=()):
         shape[0], kind[0] = (DOWN, DOWN), ACCENT
 
         # The off hand does dynamics and cues, so (like the base game) no two-hand gesture or cue during a dynamic.
-        dyn = find_dynamics(m, final - 1, cfg['dyn'], minutes) + [('Sustain', final, cut)]
+        # Marked / choir entrances are reserved first: dynamics and two-hand gestures make way for them, not the cue.
+        reserved = {}
+        for j0, f in entries:
+            j = next((x for x in range(max(j0, 1), j0 + 8) if x not in reserved and x < final), None)
+            if j is not None: reserved[j] = f
+        dyn = [d for d in find_dynamics(m, final - 1, cfg['dyn'], minutes)
+               if not any(d[1] <= r <= d[2] for r in reserved)] + [('Sustain', final, cut)]
         held = lambda j: any(a <= j <= b for _, a, b in dyn)
 
         # Accents on the strongest hits: two hands on the loudest, one hand (three tokens) on the rest.
@@ -252,18 +332,22 @@ def make_charts(m, g, final, cut, info, meter=None, downbeat=None, choir=()):
         n_two = round(len(chosen) * cfg['two'] / (cfg['two'] + cfg['three'])) if chosen else 0
         for rank, i in enumerate(sorted(chosen, key=lambda i: -m.loud[toks[i][0]])):
             d = toks[i][2]
-            if rank < n_two and not held(toks[i][0]): shape[i] = (d, d) if d in (DOWN, UP) else (DOWNLEFT, DOWNRIGHT)
+            if rank < n_two and not held(toks[i][0]) and toks[i][0] not in reserved:
+                shape[i] = (d, d) if d in (DOWN, UP) else (DOWNLEFT, DOWNRIGHT)
             else: shape[i] = (d, d, d)
             kind[i] = ACCENT
         two_hand = [toks[i][0] for i in range(len(toks)) if len(shape[i]) == 2]
 
-        # Cues: choir entrances first (every difficulty), then section entrances, never while both hands are busy.
+        # Cues: marked/choir entrances first (every difficulty), then detected ones, never while both hands are busy.
         busy_hands = set(two_hand)
         free = lambda j: not held(j) and j not in busy_hands
-        entries = [next((x for x in range(j, j + 5) if free(x)), None) for j in choir]
-        cues = [(j, info['choir_cue']) for j in entries if j is not None and info['choir_cue']]
+        cues = []
+        for j, f in sorted(reserved.items()):
+            name = info['choir_cue'] if f == 'choir' else next(
+                (n for n, _ in info['cue_names'].most_common() if n in FAMILIES.get(f, ())), None)
+            if name: cues.append((j, name))
         cues += find_cues(m, last, info['cue_names'], cfg['cues'], minutes, pos,
-                          lambda j: free(j) and all(abs(j - c) > 2 for c, _ in cues))
+                          lambda j: free(j) and all(abs(j - c) > 2 for c, _ in cues), det)
         cues.sort()
 
         # Soft gestures in the quietest passages.

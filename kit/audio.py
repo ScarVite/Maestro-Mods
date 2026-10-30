@@ -81,11 +81,11 @@ def ogg_samples(data):
     return struct.unpack_from('<q', data, data.rfind(b'OggS') + 6)[0]
 
 
-def decode(src, channels=1, filter_complex=None):
-    """Decode to float32 PCM at RATE. Returns a list of per-channel arrays."""
+def decode(src, channels=1, filter_complex=None, rate=RATE):
+    """Decode to float32 PCM at `rate`. Returns a list of per-channel arrays."""
     args = ['-i', str(src)]
     args += ['-filter_complex', filter_complex] if filter_complex else ['-map', '0:a:0', '-ac', str(channels)]
-    raw = run(args + ['-ar', str(RATE), '-f', 'f32le', '-'])
+    raw = run(args + ['-ar', str(rate), '-f', 'f32le', '-'])
     pcm = array('f'); pcm.frombytes(raw[:len(raw) // 4 * 4])
     return [pcm[c::channels] for c in range(channels)]
 

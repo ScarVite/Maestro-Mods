@@ -3,6 +3,7 @@
   python maestro_mods.py build [audio files...]   copy any given files into songs/, build every song, install the pak
   python maestro_mods.py build --out DIR          write the pak to DIR instead of the game folder
   python maestro_mods.py templates                list base-game songs usable as "template"
+  python maestro_mods.py ui                       song editor in the browser (listen, check and correct detection)
 
 Options: --game PATH (Maestro install folder, auto-detected from Steam otherwise)
 """
@@ -58,11 +59,15 @@ def discover():
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('command', choices=['build', 'templates'])
+    ap.add_argument('command', choices=['build', 'templates', 'ui'])
     ap.add_argument('files', nargs='*', help='audio files to add to songs/ before building')
     ap.add_argument('--game')
     ap.add_argument('--out')
     a = ap.parse_args()
+    if a.command == 'ui':
+        from kit import chart, ui
+        SONGS.mkdir(exist_ok=True)
+        return ui.serve(ROOT, discover, songlib.make_song, chart.FAMILIES, list(songlib.TEMPLATE_CUES))
     game = find_game(a.game)
     reader = pak.PakReader(game / GAME_PAK)
 
@@ -79,6 +84,9 @@ def main():
 
     songs, failed = [], []
     for audio_path, cfg, base, own_folder in discover():
+        if cfg.get('enabled') is False:  # switched off in the editor / json: stays in songs/, not in the game
+            print(f'- {audio_path.name}: disabled, not built')
+            continue
         try:
             songs.append(songlib.make_song(audio_path, cfg, base, own_folder))
         except SystemExit as ex:
@@ -95,10 +103,14 @@ def main():
         except SystemExit as ex:  # one broken song must not stop the others
             failed.append(f'{s["audio"].name}: {ex}')
     for f in failed: print('! skipped', f)
+    out_dir = Path(a.out) if a.out else game / 'WindowsNoEditor/Maestro/Content/Paks/~mods'
+    if not built and not failed:  # every song disabled (or none): take the mod out of the game
+        if (out_dir / PAK_NAME).exists():
+            (out_dir / PAK_NAME).unlink()
+            return print(f'No songs enabled: removed {out_dir / PAK_NAME}, the game is back to its own songs.')
     if not built: raise SystemExit('No songs built. Put .flac/.mp3/... files into songs/ and run build again.')
     files.update(songlib.track_list_override(reader, built))
 
-    out_dir = Path(a.out) if a.out else game / 'WindowsNoEditor/Maestro/Content/Paks/~mods'
     out_dir.mkdir(parents=True, exist_ok=True)
     tmp = out_dir / (PAK_NAME + '.tmp')
     pak.write_pak(str(tmp), files)

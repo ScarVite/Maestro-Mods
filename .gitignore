@@ -21,3 +21,6 @@ dist/
 
 __pycache__/
 *.pyc
+
+# Detection model environment (setup.bat)
+.venv/

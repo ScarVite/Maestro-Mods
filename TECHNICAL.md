@@ -129,6 +129,29 @@ The off hand does dynamics and cues; two-hand gestures need it too. The charts r
 - **Tempo:** many base songs change tempo. Swan Lake's grid goes from 0.74 s to 0.43 s per step, Verdi switches between 0.39 s and 0.61 s, Prokofiev between 0.39 s and 0.33 s.
 - **Choir:** choir members are normal musicians (`WindScoreAsset`). Their `Idle` curve is 0 while singing and 1 otherwise, with 0.2–0.4 s ramps. `NotesFrequency` is ~0.3 while singing.
 
+### 2.4 Scoring (`GameLogic/Settings/ScoringSettings`)
+
+The game's scoring settings (VR; `ScoringSettings_Flatscreen` for flat-screen):
+
+| Setting | Value |
+|---|---|
+| Points: gesture (Low / Normal / Accent alike) | 40 per gesture, however many hands |
+| Points: cue | 60 |
+| Points per beat of a dynamic, `BeatIndexBegin`..`BeatIndexEnd` inclusive | Crescendo / Decrescendo 30, Sustain / Contain 20, Cut 60 (Fermata: none) |
+| Gesture timing tolerance | ±0.2 s (first gesture: +0.5 s buffer, needs speed 140) |
+| Gesture speed / angle | ≥ 75 (Low: 35–90, Accent: ≥ 100 and ≥ 350 travel), ±45° |
+| Cue tolerance / shown ahead | ±0.5 s / 1.2 s |
+| Dynamics shown ahead / fail tolerance | 2.0 s / 0.1 s (first: 0.5 s) |
+| Cut-off validated | 0.1 s before to 0.3 s after |
+
+- **`MaxScore`** = 40 × gestures + 60 × cues + Σ points × (end − begin + 1) over the dynamics. This reproduces the
+  saved `MaxScore` of base charts exactly (Verdi Easy 10500, O Fortuna Medium 8670; `python tools/record.py --check`).
+- **`EvaluatedMaxScore`** = the points of everything the game actually judged. In base songs it equals `MaxScore`.
+- **The concert ends at `ApplauseTime`.** Base charts leave 0.8–3.3 s between the end of the cut-off and the
+  applause. The first custom builds left 0.4 s, and the saves show `EvaluatedMaxScore` exactly 120 below `MaxScore`
+  (= the 2-beat cut-off) on every custom song. The applause now comes ≥ 1 s after the cut-off, and `verify` rejects
+  charts with less than 0.75 s.
+
 ## 3. What the mod does
 
 One pak, `MaestroCustomSongs_P.pak`, placed in `Content/Paks/~mods/`:
@@ -352,6 +375,101 @@ Mean over Vivaldi, Dvořák, Swan Lake, Danse Macabre, Figaro, Verdi, Prokofiev,
 Per song, beats on grid: Vivaldi 92 %, Danse Macabre 94 %, Figaro 94 %, Prokofiev 93 % (was 58 %), Dvořák 79 % (65 %),
 Wagner 72 %, Verdi 61 % (49 %), Swan Lake 30 % (very free tempo, accelerating from 81 to 139 per minute).
 
+### 5.2 Instrument recognition (`kit/detect.py`, optional)
+
+- **Model:** `MIT/ast-finetuned-audioset-10-10-0.4593`, the Audio Spectrogram Transformer fine-tuned on AudioSet (527 sound classes), run with PyTorch on the CPU through Hugging Face `transformers`. `setup.bat` installs it into `.venv/`. If it's missing, everything else works and cues fall back to frequency bands.
+- **Input:** the song at 16 kHz mono, in **10.24 s windows every 2 s** (the clip length the model was trained on). The first version used 3 s windows padded with silence: the model then found only 5 % of Verdi's choir. With full windows it finds 79 %.
+- **Output per window:** sigmoid probabilities, merged into families (the highest of the family's classes):
+
+| Family | AudioSet classes |
+|---|---|
+| choir | Choir, Chant, Singing, Vocal music, Male/Female singing |
+| timpani | Timpani |
+| drums | Drum, Drum kit, Snare drum, Bass drum, Drum roll, Percussion |
+| cymbals | Cymbal, Hi-hat, Gong |
+| piano | Piano, Electric piano, Harpsichord, Keyboard (musical) |
+| harp | Harp |
+| bass | Double bass, Bass guitar |
+| strings | Bowed string instrument, String section, Violin/fiddle, Cello, Pizzicato |
+| brass | Brass instrument, French horn, Trumpet, Trombone |
+| woodwinds | Wind instrument/woodwind instrument, Flute, Clarinet |
+| saxophone | Saxophone |
+| mallets | Marimba/xylophone, Glockenspiel, Vibraphone |
+
+- **Cache:** results go to `build/<id>/instruments_<size>_<mtime>.json`. On this laptop's CPU, a 4-minute song takes ~2.5 minutes.
+- **Small numbers:** inside a full orchestra the probabilities are small (Verdi's strings peak at 0.25), so each family is judged relative to its own 95th percentile in that song. A family that never reaches 0.02 counts as absent.
+- **Entrance** of a family at time t: probability of the window just after t minus the window just before t (t ± 5.12 s). That peaks at the entrance, whereas a single window smears it over 10 s.
+- **Choir sections:** hysteresis at 0.05 / 0.025. Gaps under 3 s are merged, and sections under 4 s are dropped. These thresholds are calibrated on Verdi's *Dies Irae* against the official choir animation.
+
+**Results against the base game** (`tools/evaluate.py`, the songs' own audio paired with the official charts):
+
+| | Without the model | With the model |
+|---|---|---|
+| Choir sections vs the official choir animation (overlap) | 0 % | **73 %**: Verdi 78 %, Orff *O Fortuna* 77 %, Prokofiev 64 % |
+Expert cues against the official ones over 9 songs (same family within ±2 s):
+
+| Cues from | Precision | Recall | Number of cues vs official |
+|---|---|---|---|
+| Frequency bands only (no model) | 25 % | 23 % | 70 % |
+| Model only | **35 %** (Wagner 84 %) | 19 % | 50 %, too sparse |
+| Model, then the rest of the quota from bands (`chart.FILL_WITH_BANDS`) | 30 % | 24 % | 71 % |
+
+Then the family choice was learned (below). Same 8 songs as `tools/evaluate.py` (old rule: 31 % / 25 % there),
+`--unseen` = each song scored with weights trained without it:
+
+| Cues from | Precision | Recall |
+|---|---|---|
+| Model + bands, hand-made family rule | 31 % | 25 % |
+| **Model + bands, learned family** (default) | **34 %** | **29 %** (Vivaldi 30 → 49 %, Prokofiev 20 → 28 %, Verdi 17 → 23 %, Wagner 57 → 51 %) |
+
+The official cue choices are one designer's reading of the score, so 100 % isn't the goal. The comparison says whether
+the cues point where a human would.
+
+**Using the families:**
+- **Cues** (`chart.family_candidates`): at each free bar or half-bar start, the strength of the moment is entrance + 0.3 × (level − song median) of the best family, normalised as above; the strongest moments get the cues. *Which* family is pointed at comes from the learned model below (fallback without `kit/cue_model.json`: the family with that best score). Three or more families entering at a loud moment gives `Tutti`. The cue then names a section from that family which the template has, the most used first: drums → `Drum`/`SnareDrum`/`BassDrum`/`Percussions`, brass → `Brass`/`FrenchHorn`/`Trumpet`/…, and so on (`chart.FAMILIES`).
+- **Choir:** detected choir sections drive the choir animation and get a choir cue on every difficulty, at the detected entrance.
+- **Template** (`song.choose_template`): the candidate whose cue sections cover the largest share of what's heard. A choir template is chosen only when a choir is present, since otherwise its choir would sit silent on stage. Candidates and their sections: Dvořák, Verdi (choir), Prokofiev Battle on the Ice (choir, percussion, sax), Orff Plango Vulnera (choir, piano), Danse Macabre (harp, mallets, percussion), Swan Lake (harp), Sing Sing Sing and Caravan (drum kit, piano, sax), Vivaldi (strings, harpsichord).
+- **Hand-marked sections** (json `sections` / `choir`, or the editor) replace the detection for their family: probability 1 inside, 0 outside. Each section start is **reserved** as a cue on every difficulty: automatic dynamics covering that beat are dropped, and no two-hand gesture is placed there, so the cue always fits the base game's hand rules.
+
+**Learned cue family** (`kit/cue_model.py`, trained by `tools/train_cues.py` on the output of `tools/detect_base.py`):
+
+- **Why:** at the official cue moments the hand-made score above picked the designers' family only 32 % of the time,
+  "the loudest family right after" 40 %. So the family choice, not the detection, was the weak part.
+- **Data:** the detection of all 20 base songs and their 1838 official Expert cues. For each cue, every family the
+  template can be cued to and the detection knows is a candidate.
+- **Features per candidate** (each family scaled by its own 95th percentile): level after / before / at the cue,
+  rise, whether it is the loudest after, raw level, the share of the song it is present, its mean, and the family
+  itself (one-hot, so e.g. strings get a prior).
+- **Model:** conditional logit (softmax over the candidates of one cue), L2-regularised, plain gradient descent in
+  numpy. At build time it's a dot product in pure Python, weights in `kit/cue_model.json` (the build cache key
+  includes them).
+- **Result, leave-one-song-out** (trained without the song it's tested on): **44 %** vs 40 % loudest family vs 32 %
+  hand-made, random ~20 %. Best: Vivaldi 72 %, Whiplash 68 %; worst: Mozart 23 %, Night on Bald Mountain 24 %.
+  The ceiling is low because the designers often cue a section the audio barely shows (e.g. the melody of a
+  section within a tutti).
+
+### 5.3 Editor (`kit/ui.py`, `kit/ui.html`)
+
+- **Server:** a standard-library web server on `127.0.0.1:8765`, started with `editor.bat` / `maestro_mods.py ui`.
+- **API:** `/api/songs`; `/api/editor/<id>`, i.e. `build/<id>/editor.json` from the last build (beats, bar starts, loudness per beat, the raw detection curves, detected and marked sections, and the cues per difficulty with their family); `/api/audio/<id>`, the original file with HTTP range support for seeking; `POST /api/settings/<id>`, which merges into the song's json (`null` = back to automatic); `/api/build`, which runs the normal build and streams its log.
+- **Page:** one HTML file, canvas timeline, no libraries. Editing is limited to what the build understands: `sections`, `choir`, `downbeat`, `bpm_hint`, `meter`, `template`, `preview_start`, `enabled` and the texts.
+- **Library:** `POST /api/upload/<file name>` stores a dropped file in `songs/`, using only the base name. It must be an audio extension and must not overwrite an existing file. `"enabled": false` in a song's json makes the build skip it; if no song is enabled, the build deletes the installed pak.
+
+### 5.4 Save game and play-session recorder (`kit/save.py`, `tools/record.py`)
+
+- **Save:** `%LOCALAPPDATA%\Maestro\Saved\SaveGames\MaestroSave.sav`, Unreal GVAS (header, custom versions, class
+  `/Script/MaestroMeta.PlayerDataSave`, then tagged properties like in 4.2 but with string names instead of name
+  indices). Synced through Steam Cloud. `kit/save.py` reads it into plain values, read-only.
+- **Contents:** `UnlockedTracks` (custom songs are added automatically), `TrackStats`
+  (`<song>_<difficulty>` → `Score`, `EvaluatedMaxScore`, `MaxScore`, `AverageAccuracy`, `NumStars`),
+  `TrackPlayCount`, `SelectedTracks`, `SavedPlayParameters`, costumes, batons, venues, achievements, volume.
+- **No logs:** the game is a shipping build with logging compiled out, so the save is the only record of a session.
+  The per-event stats the game tracks while playing (`ScoreSessionStats`: token / cue / dynamics successes) are not
+  saved.
+- **Recorder:** snapshot before, snapshot after, diff per song and difficulty. For custom songs it compares the saved
+  `MaxScore` with the installed chart (section 2.4) to tell whether the played build is the installed one, and
+  reports unscored points. The player's notes go into the same report.
+
 ## 6. Chart generation (`kit/chart.py`)
 
 **Per-beat features**:
@@ -485,6 +603,7 @@ After the first in-game test:
 | Impossible combinations | Two-hand gestures and cues placed inside dynamics | The base game's rules (section 2.3) |
 | Gesture spot always in the middle | One centre anchor | Anchor follows the cued section |
 | No choir | No choir template; choir animation came from the template | `choir` sections, choir template, choir curves and cues |
+| (from the save game) `EvaluatedMaxScore` 120 short on every custom song | Applause 0.4 s after the cut-off: the concert ended before the cut-off was judged | Applause ≥ 1 s after the cut-off, checked by `verify` (section 2.4) |
 
 ## 8. Tests performed
 
@@ -508,6 +627,18 @@ After the first in-game test:
   - **No art:** an audio file without art keeps the template cover.
   - **Wide image:** a 640×360 `<song>.composer.png` is center-cropped to 256×307.
 - Chart generator: `tools/evaluate.py` against 8 base songs (section 5.1).
+- Scoring formula: `tools/record.py --check` reproduces the game's saved `MaxScore` of two base charts. The recorder's
+  report, run on the real save, flags the 120 unscored points of the custom song and that the installed build
+  (max 16430) differs from the one played (16440).
+- `verify` on the build from before the applause fix reports "cut-off too close to the applause" for all 8 charts;
+  the fixed build passes.
+- Save reader: the real `MaestroSave.sav` parses completely (all 18 properties, maps of structs, sets, arrays).
+- Instrument recognition: choir sections and cue families against the official charts (section 5.2).
+- Editor (in a browser):
+  - **Display:** timeline, lanes and detection render, with HTTP range requests for seeking.
+  - **Editing:** dragging sections writes `choir` / `sections` into the song's json. "Save & build" runs the build, and the marked choir and drum sections become cues at their starts on **all four** difficulties (reserved before dynamics and two-hand gestures).
+  - **Library:** disabling writes `"enabled": false` and the build skips the song; with every song disabled the build removes the pak.
+  - **Upload:** files land in `songs/`. Duplicates and non-audio files are refused, and a crafted `../../escape.ogg` stays inside `songs/`.
 - Choir: a build with `"choir": "1:00-1:30, 3:10-3:40"` picks `Prokofiev_BattleIce`. `Choir_Tutti` cues land at both entrances, and the choir `Idle` curve has exactly the four key pairs of the two sections.
 - **In-game** (Steam, gaming PC, several songs): the pak loads from `~mods`, and the songs appear with title, composer and cover. Music plays. The feedback on gameplay feel led to the fixes in section 7.
 
@@ -515,9 +646,8 @@ After the first in-game test:
 
 - What is `HashSignature`, and does the game check it? (Songs play with the template's value.)
 - What does the game do with a `None` leaderboard or achievement tag at the end of a song?
-- Automatic choir detection (needs a vocal/instrument classifier; for now `choir` sections are set by hand).
-- Do uncompressed 512×512 covers look right in the book? The base covers are DXT1 1024×1024 with a single mip, so
-  a smaller one without mips is in line with what the game already does, but nobody has seen it in-game yet.
+- Does `TrackStats` keep the best run or the last one?
+- Dvořák Hard/Expert put their cut-off on the last grid index, after the applause: is it ever scored there?
 
 ## 10. Using the library
 
