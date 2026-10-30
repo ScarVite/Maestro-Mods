@@ -111,12 +111,30 @@ Other facts:
 - Dynamics overlap gestures more often than not, so they are a separate channel.
 - 57 % of cues fall on a step without a gesture.
 
+### 2.3 How the base game combines things (84 charts)
+
+The off hand does dynamics and cues; two-hand gestures need it too. The charts respect that:
+
+| | Count |
+|---|---|
+| Two-hand gestures inside a dynamics span | **32 of 5,648 (0.6 %)** |
+| One-hand accents (3 tokens) inside a dynamics span | 1,377 of 4,188 (33 %) |
+| Single gestures inside a dynamics span | 5,862 of 16,335 (36 %) |
+| Cues inside a dynamics span | **0 of 5,876** |
+| Cues within one grid step of a two-hand gesture | 597 (10 %) |
+
+- **Start:** 80 of 164 charts put the first gesture exactly at the end of the count-in (index 8). 65 % open with a two-hand `(Down,Down)` accent.
+- **End:** the last gesture and the `Cut` sit on the beat where the sound stops (Vivaldi: cut at 195.2 s, the sound drops from −23 to −38 dB right after). The reverb tail doesn't count.
+- **Anchors** (`ScoreInstruments`): about 24 moves per chart, between `Score_400_40` … `Score_400_165`. When the template cues a section, the active anchor is usually that section's side. In Dvořák, for example, `Strings` → 140°, `Trumpet` → 90°, `Woodwinds` → 90°. Flat-screen charts use their own anchor names (`Score_Flat_45/105/135`).
+- **Tempo:** many base songs change tempo. Swan Lake's grid goes from 0.74 s to 0.43 s per step, Verdi switches between 0.39 s and 0.61 s, Prokofiev between 0.39 s and 0.33 s.
+- **Choir:** choir members are normal musicians (`WindScoreAsset`). Their `Idle` curve is 0 while singing and 1 otherwise, with 0.2–0.4 s ramps. `NotesFrequency` is ~0.3 while singing.
+
 ## 3. What the mod does
 
 One pak, `MaestroCustomSongs_P.pak`, placed in `Content/Paks/~mods/`:
 
 - The `_P` suffix gives the pak patch priority over the base pak (UE4 pak ordering), and UE4 scans
-  `Content/Paks/` recursively, so `~mods/` works. **Unverified for this game.**
+  `Content/Paks/` recursively, so `~mods/` works (confirmed in-game).
 - It contains a modified copy of `/Game/LEVEL/Teatro/DA_Tracks` with one soft path appended per custom song.
   This is the only base-game asset overridden, and the reason all songs share one pak.
 - Each song lives under `/Game/Mods/<id>/…`: a clone of the template song folder plus its preview.
@@ -135,11 +153,14 @@ One pak, `MaestroCustomSongs_P.pak`, placed in `Content/Paks/~mods/`:
    - **Encoding:** 48 kHz stereo Vorbis `-q:a 6`, a fail-mode variant (`vibrato=f=4:d=0.6`, same length) and a 12 s mono preview with fades.
    - **Metadata:** SoundWave `Duration`, `TotalSamples` (= last Ogg granule position), `NumChannels` and `SampleRate` are updated, and `SoundCue.Duration` too.
 4. **Timeline**:
+   - **Start:** beat 0 is the first audible beat. Detected beats before the first frame above −35 dB are dropped, and beats are added backwards if the music starts earlier, so the opening gesture starts the music.
    - **Grid:** the beat grid is the beats, plus half beats when the beat is ≥ 0.45 s (≤ 133 BPM).
    - **Count-in:** spaced one beat (two below 0.45 s).
-   - **Cut-off:** the cut beat is the first beat at or after (end of sound − half a beat), where the end of sound is the last 10 ms frame within 40 dB of the peak. Beats are extrapolated up to it.
+   - **Length:** beats are extrapolated to where the sound is gone (−40 dB); applause starts there.
+   - **Cut-off:** `chart.find_ending` places the cut on the last beat before the sound drops ≥ 10 dB into silence (below −30 dB, with nothing louder than −25 dB afterwards). For fade-outs without such a release it uses the last beat above −25 dB. Gestures stop two beats earlier, and those beats are a `Sustain`.
    - **Tail:** 16 grid steps follow.
 5. **Charts**: generated from the music, see section 6.
+   - **Choir:** with `choir` sections set, the default template becomes `Prokofiev_BattleIce`. Every choir member's `Idle` curve is rewritten to 0 (singing) inside the sections and 1 outside, and its `NotesFrequency` to 0.35 / 0, with the same ramps as the base game. Without sections, the choir of a choir template stays silent.
 6. **Musician animation**: every `CurveFloat` key time is warped from the template's timeline onto the new one.
    - **Mapping:** template time → fractional template grid index. Indices past the count-in are scaled by (new cut − 8)/(template cut − 8), then mapped back to time on the new grid. Tangents are divided by the local stretch.
    - **Effect:** bows, breaths and hits keep their order and shape but follow your beats, and the template no longer needs to be as long as your song.
@@ -302,16 +323,34 @@ Stdlib-only. ffmpeg decodes to 11,025 Hz.
    band-pass 1.6 kHz (1.5 octaves each) and high-pass 3.5 kHz. Energy per band in 46 ms windows every 23 ms.
 2. **Onset envelope**: the sum over bands of the positive log-energy change, minus a 0.5 s moving average,
    normalised to unit RMS.
-3. **Tempo**: autocorrelation over 45–200 BPM, weighted by a log-normal prior around 100 BPM (or `bpm_hint`, with a narrower prior).
-4. **Beats**: dynamic-programming tracker (Ellis 2007, tightness 100). Gaps may range from half to twice the period, so it follows tempo drift.
+3. **Tempo curve**: songs change tempo, so the period is measured in 8 s windows every 2 s.
+   - **Candidates:** autocorrelation of the onset envelope over 45–200 BPM. Each candidate lag is scored as a comb: the autocorrelation at 1×, 2×, 3× and 4× the lag, weighted 1, ½, ⅓, ¼. So only real periodicities win, never a lag between two of them.
+   - **Prior:** log-normal around 100 BPM (σ = 0.8 octave; with `bpm_hint` σ = 0.3 around the hint).
+   - **Smoothing:** Viterbi over the windows with a jump cost of 30·log2(ratio)². A tempo drift of ~10 % per window is cheap, an octave jump isn't.
+   - **Refinement:** parabolic, to sub-frame precision (one frame is 23 ms, a few % of tempo). Interpolated per frame.
+4. **Beats**: dynamic-programming tracker (Ellis 2007, tightness 100) using the local period at every frame. Gaps may range from half to twice the period.
 
-Beat accuracy against the game's hand-authored grids (share of detected beats within ±70 ms of a grid point):
+### 5.1 Evaluation against the base game (`tools/evaluate.py`)
 
-| Song | Detected | Reference | Within ±70 ms |
-|---|---|---|---|
-| Vivaldi, Winter (with `bpm_hint` 150) | 161.5 BPM, 516 beats | 161.5 BPM, 512 | 91 % |
-| Vivaldi, Winter (no hint) | 80.7 BPM (half-time) | | 92 % |
-| Dvořák, New World (strong rubato) | 136 BPM | 140.7 BPM | 65 % |
+The harness runs the generator on base-game songs (their own audio and template) and compares the result with the
+official charts. Metrics:
+- **beats on grid:** share of detected beats within ±70 ms of an official grid point;
+- **on-gesture:** share of generated gestures within ±80 ms of an official Expert gesture;
+- **start / cut:** time of the first gesture and the cut-off vs the official ones;
+- **conflicts:** two-hand gestures or cues inside dynamics.
+
+Mean over Vivaldi, Dvořák, Swan Lake, Danse Macabre, Figaro, Verdi, Prokofiev, Wagner:
+
+| Version | Beats on grid | Expert on-gesture | \|start\| | cut | conflicts |
+|---|---|---|---|---|---|
+| First version (one tempo per song, −40 dB cut) | 68 % | 63 % | 0.5 s | 1–3.4 s late | 1,098 |
+| Tempo curve | 77 % | 67 % | 0.4 s | 1–3.4 s late | 1,074 |
+| + start gesture, combination rules | 77 % | 68 % | **0.0 s** | 0.5–2.8 s late | **0** |
+| + release-based cut-off | 77 % | 67 % | 0.0 s | **0.1–1.3 s** (DM 2.1) | 0 |
+| + half beats only where the music subdivides, tempo-adaptive levels | **77 %** | **73 %** | 0.0 s | 0.1–1.3 s | 0 |
+
+Per song, beats on grid: Vivaldi 92 %, Danse Macabre 94 %, Figaro 94 %, Prokofiev 93 % (was 58 %), Dvořák 79 % (65 %),
+Wagner 72 %, Verdi 61 % (49 %), Swan Lake 30 % (very free tempo, accelerating from 81 to 139 per minute).
 
 ## 6. Chart generation (`kit/chart.py`)
 
@@ -349,17 +388,19 @@ The ground truth is the pattern each base-game Expert chart uses: `Down→Right`
 | 2 | every beat: Down–Left–Right–Up (4/4) or Down–Right–Up (3/4) |
 | 3 | every grid step, a quick Down/Up (only with the half-beat grid) |
 
-Each difficulty has a level range and a target rate:
+Each difficulty has a target rate and a highest allowed level:
 
 | | Easy | Medium | Hard | Expert |
 |---|---|---|---|---|
-| Levels | 0–1 | 1–2 | 2–3 | 2–3 |
 | Target gestures/min | 36 | 58 | 85 | 125 |
+| Highest level | 1 | 2 | 3 | 3 |
 
 How bars get their level:
-- Every active bar starts at the lowest level.
-- Two-bar phrases are raised in order of intensity (onset strength plus loudness) until the target is reached. Level 3 is ranked by off-beat onsets, i.e. where the music actually moves in subdivisions.
-- Beats more than 35 dB below the peak are rests.
+- **Adapting to tempo:** a difficulty uses the two levels around its target rate. At 144 BPM, Hard mixes half bars and full patterns; at 76 BPM it mixes full patterns and half beats. The same difficulty feels the same at any tempo.
+- **Raising bars:** every active bar starts at the lower level. Two-bar phrases are raised in order of intensity (onset strength plus loudness) until the target is reached.
+- **Half beats:** level 3 is only allowed in bars where the off-beats really carry notes: off-beat onsets ≥ 70 % of the on-beat ones and above the song's median. Without this rule, Danse Macabre Expert matched official gestures 52 % of the time instead of 86–89 %.
+- **Rests:** beats more than 35 dB below the peak get no gesture.
+- **Opening:** every chart opens with a two-hand `(Down,Down)` accent on beat 0, the first audible beat.
 
 **Accents**:
 - The strongest beats are chosen: onset + loudness, plus 0.6 for beat 1 and 0.3 for beat 3.
@@ -377,8 +418,12 @@ How bars get their level:
 | Contain | quietest quarter, but not silent |
 
 Chosen per type by strength, without overlaps, up to a per-minute cap for each difficulty. Every chart ends with
-`Sustain` over the last two beats and a one-step `Cut`. Each dynamics entry uses the anchor and musicians the template
-uses most for that type.
+`Sustain` over the last two beats and a one-step `Cut` (section 3, cut-off). Each dynamics entry uses the anchor and
+musicians the template uses most for that type.
+
+**One hand at a time** (section 2.3):
+- An accent inside a dynamics span is one-handed `(X,X,X)`, never two-handed.
+- Cues are only picked among free beats: not inside a dynamics span, and not on a two-hand gesture's beat.
 
 **Cues**:
 - At every bar and half-bar start, compare each band with the previous four beats (rise), and with its median level (prominence, half weight).
@@ -392,21 +437,24 @@ uses most for that type.
 | Treble | Violin1, Flute, Picolo, Cymbals, Triangle… |
 
 - Unknown names count as low-mid.
-- When three or more bands rise at a loud moment: `Tutti` / `Choir_Tutti`.
+- When three or more bands rise at a loud moment: `Tutti`.
 - Downbeats get a +2 bonus. Cues stay ≥ 2 beats and 1.5 s apart, capped per minute per difficulty.
+- **Choir:** choir sections are never guessed from the register. Each `choir` section start gets a `Choir_Tutti` cue (or the template's choir name) on every difficulty, on the first free beat. Other cues keep ≥ 2 beats away from it.
 
 **Other**:
-- **Anchor:** one `ScoreInstruments` entry at the centre (`Score_400_90`).
+- **Anchor:** starts at the centre (`Score_400_90`). It turns to the template's anchor for the section being cued, at most every 8 s. VR and flat-screen use separate anchor tables.
 - **Flat-screen:** the second half of each 8-bar phrase gets a camera span, cycling through the template's camera anchors.
 
-Result for "From the Heavens (Orchestral Version)" (76 BPM, 4/4, 4:36):
+Result for "From the Heavens (Orchestral Version)" (detected 144 BPM, 4/4, 4:36):
 
 | | Gestures/min | Two-hand | One-hand accents | Soft | Cues | Dynamics |
 |---|---|---|---|---|---|---|
-| Easy | 36 | 58 | 13 | 0 | 45 | 7 Crescendo + ending |
-| Medium | 58 | 79 | 26 | 0 | 59 | + 1 Decrescendo |
-| Hard | 86 | 70 | 69 | 0 | 90 | 7 Cresc, 6 Sustain, 4 Decresc, 2 Contain + ending |
-| Expert | 126 | 80 | 102 | 23 | 108 | same as Hard |
+| Easy | 37 | 50 | 20 | 0 | 45 | 11 Crescendo + ending |
+| Medium | 58 | 70 | 35 | 0 | 58 | 12 Cresc, 1 Decresc + ending |
+| Hard | 85 | 54 | 83 | 0 | 74 | 12 Cresc, 12 Sustain, 5 Decresc, 5 Contain + ending |
+| Expert | 117 | 59 | 109 | 36 | 75 | same as Hard |
+
+The VR anchor moves 20 times (90°/115°/140°), and the flat-screen anchor 14 times.
 
 ## 7. Code review findings fixed
 
@@ -424,6 +472,19 @@ Result for "From the Heavens (Orchestral Version)" (76 BPM, 4/4, 4:36):
 | Short songs / few beats | Crashes in timeline code | Clear error (≥ 30 s, ≥ 16 beats) |
 | Pak was written in place, and an open file handle blocked replacing it on Windows | A failed build could leave no pak; a running game gave a cryptic error | Written to `.tmp`, verified, then swapped; reader closed; clear "close Maestro" message |
 | One bad song aborted the whole build | | Broken songs are skipped and listed |
+
+After the first in-game test:
+
+| Reported in-game | Cause | Fix |
+|---|---|---|
+| Gestures off-beat | One tempo per song, while many songs change tempo; tempo picked between two real periodicities | Tempo curve with comb scoring (section 5) |
+| Off-beat gestures on Expert | Half-beat gestures in bars without half-beat notes | Level 3 only in subdivided bars |
+| Hard as dense as Expert at fast tempos | Fixed level ranges per difficulty | Levels follow the tempo and the target rate |
+| Start too early / no signal | First gesture 3–4 beats into the music; quiet intros played during the count-in | Beat 0 = first audible beat, opened by a two-hand Down |
+| Gestures after the music ended | Cut-off where the reverb tail fell below −40 dB | Cut-off at the release (section 3) |
+| Impossible combinations | Two-hand gestures and cues placed inside dynamics | The base game's rules (section 2.3) |
+| Gesture spot always in the middle | One centre anchor | Anchor follows the cued section |
+| No choir | No choir template; choir animation came from the template | `choir` sections, choir template, choir curves and cues |
 
 ## 8. Tests performed
 
@@ -446,14 +507,15 @@ Result for "From the Heavens (Orchestral Version)" (76 BPM, 4/4, 4:36):
   - **Embedded art:** the FLAC's embedded album art (*Growing Light*) was decoded back out of the built texture and is correct, including colour order.
   - **No art:** an audio file without art keeps the template cover.
   - **Wide image:** a 640×360 `<song>.composer.png` is center-cropped to 256×307.
-- **Not yet tested in the running game.**
+- Chart generator: `tools/evaluate.py` against 8 base songs (section 5.1).
+- Choir: a build with `"choir": "1:00-1:30, 3:10-3:40"` picks `Prokofiev_BattleIce`. `Choir_Tutti` cues land at both entrances, and the choir `Idle` curve has exactly the four key pairs of the two sections.
+- **In-game** (Steam, gaming PC, several songs): the pak loads from `~mods`, and the songs appear with title, composer and cover. Music plays. The feedback on gameplay feel led to the fixes in section 7.
 
 ## 9. Open questions
 
-- Does the game mount paks from `Paks/~mods/`? (Fallback: put the pak directly in `Paks/`.)
-- What is `HashSignature`, and does the game check it?
+- What is `HashSignature`, and does the game check it? (Songs play with the template's value.)
 - What does the game do with a `None` leaderboard or achievement tag at the end of a song?
-- Are generated gesture densities comfortable in practice? The targets match base-game medians, but only playing can tell.
+- Automatic choir detection (needs a vocal/instrument classifier; for now `choir` sections are set by hand).
 - Do uncompressed 512×512 covers look right in the book? The base covers are DXT1 1024×1024 with a single mip, so
   a smaller one without mips is in line with what the game already does, but nobody has seen it in-game yet.
 

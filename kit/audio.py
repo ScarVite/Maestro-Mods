@@ -1,5 +1,5 @@
 """Audio via ffmpeg (encoding, tags, loudness) and stdlib analysis (bands, onsets, beats)."""
-import json, math, re, shutil, subprocess, struct, wave
+import bisect, json, math, re, shutil, statistics, subprocess, struct, wave
 from array import array
 from itertools import accumulate
 
@@ -124,40 +124,71 @@ def analyse(src, bpm_hint=None):
     env = [max(0.0, env[t] - (c[min(n, t + w + 1)] - c[max(0, t - w)]) / (min(n, t + w + 1) - max(0, t - w))) for t in range(n)]
     sd = math.sqrt(sum(v * v for v in env) / n) or 1.0
     env = [v / sd for v in env]
-    period = estimate_period(env, bpm_hint)
+    period = tempo_curve(env, bpm_hint)
     sec = HOP / RATE
-    return dict(env=env, bands=bands, fps=RATE / HOP, beats=[f * sec for f in track_beats(env, period)], bpm=60 / (period * sec))
+    return dict(env=env, bands=bands, fps=RATE / HOP, beats=[f * sec for f in track_beats(env, period)],
+                bpm=60 / (statistics.median(period) * sec))
 
 
-def estimate_period(env, bpm_hint=None):
-    """Beat period in frames: autocorrelation weighted towards a comfortable conducting tempo."""
-    fps = RATE / HOP
-    prior = bpm_hint or 100.0
-    best, best_lag = -1.0, None
-    for lag in range(int(fps * 60 / 200), int(fps * 60 / 45) + 1):
-        ac = sum(env[t] * env[t - lag] for t in range(lag, len(env))) / (len(env) - lag)
-        bpm = 60 * fps / lag
-        w = math.exp(-0.5 * (math.log2(bpm / prior) / (0.3 if bpm_hint else 0.8)) ** 2)
-        if ac * w > best: best, best_lag = ac * w, lag
-    return best_lag
+def tempo_curve(env, bpm_hint=None, win_s=8.0, hop_s=2.0):
+    """Beat period (fractional frames) for every frame. Songs change tempo (sections, accelerando), so the period is
+    measured in overlapping windows, then smoothed with Viterbi: it may drift, but not jump to half/double speed.
+    Each candidate lag is scored with its multiples (a comb) so only real periodicities win."""
+    fps, n = RATE / HOP, len(env)
+    lo, hi = int(fps * 60 / 200), int(fps * 60 / 45) + 1
+    width, step = min(n, int(win_s * fps)), int(hop_s * fps)
+    starts = list(range(0, n - width + 1, step)) or [0]
+    needed = sorted({k * lag for lag in range(lo - 1, hi + 2) for k in range(1, 5)})
+    prior, sigma = bpm_hint or 100.0, (0.3 if bpm_hint else 0.8)
+    log_prior = {lag: -0.5 * (math.log2(60 * fps / lag / prior) / sigma) ** 2 for lag in range(lo, hi + 1)}
+    combs, obs = [], []
+    for s in starts:
+        seg = env[s:s + width]
+        ac = {lag: sum(a * b for a, b in zip(seg[lag:], seg)) / max(1, len(seg) - lag) for lag in needed}
+        comb = {lag: sum(ac[k * lag] / k for k in range(1, 5)) for lag in range(lo - 1, hi + 2)}
+        top = max(comb.values()) or 1.0
+        combs.append(comb)
+        obs.append({lag: 4 * math.log(1e-3 + comb[lag] / top) + log_prior[lag] for lag in range(lo, hi + 1)})
+    lags = range(lo, hi + 1)
+    jump = lambda a, b: 30 * math.log2(b / a) ** 2  # ~10 % per window is cheap, an octave is not
+    score, back = dict(obs[0]), []
+    for o in obs[1:]:
+        prev = {b: max(lags, key=lambda a: score[a] - jump(a, b)) for b in lags}
+        back.append(prev)
+        score = {b: score[prev[b]] - jump(prev[b], b) + o[b] for b in lags}
+    path = [max(lags, key=lambda l: score[l])]
+    for prev in reversed(back): path.append(prev[path[-1]])
+    path.reverse()
+    periods = []
+    for comb, lag in zip(combs, path):  # parabolic refinement: a frame is 23 ms, i.e. a few % of tempo
+        a, b, c = comb[lag - 1], comb[lag], comb[lag + 1]
+        periods.append(lag + (0.5 * (a - c) / (a - 2 * b + c) if a - 2 * b + c < 0 else 0.0))
+    centres = [s + width / 2 for s in starts]
+    out = []
+    for t in range(n):  # linear interpolation between window centres
+        i = min(max(bisect.bisect_right(centres, t) - 1, 0), len(centres) - 1)
+        j = min(i + 1, len(centres) - 1)
+        f = 0.0 if i == j else min(1.0, max(0.0, (t - centres[i]) / (centres[j] - centres[i])))
+        out.append(periods[i] + f * (periods[j] - periods[i]))
+    return out
 
 
 def track_beats(env, period, tightness=100.0):
-    """Dynamic-programming beat tracker (Ellis 2007). Returns beat frame indices."""
+    """Dynamic-programming beat tracker (Ellis 2007) following a per-frame beat period. Returns beat frame indices."""
     n = len(env)
     score, back = [0.0] * n, [-1] * n
-    lo, hi = max(1, int(period / 2)), int(period * 2)
     for t in range(n):
+        p = period[t]
         best, arg = 0.0, -1
-        for gap in range(lo, min(hi, t) + 1):
-            v = score[t - gap] - tightness * math.log(gap / period) ** 2
+        for gap in range(max(1, int(p / 2)), min(int(p * 2), t) + 1):
+            v = score[t - gap] - tightness * math.log(gap / p) ** 2
             if v > best: best, arg = v, t - gap
         score[t] = env[t] + best
         back[t] = arg
     # Start backtracking from the best-scoring frame within the last two periods that still has music.
     active = [t for t in range(n) if env[t] > 0.1]
     end = active[-1] if active else n - 1
-    t = max(range(max(0, end - 2 * period), end + 1), key=lambda i: score[i])
+    t = max(range(max(0, end - int(2 * period[end])), end + 1), key=lambda i: score[i])
     beats = []
     while t >= 0:
         beats.append(t); t = back[t]

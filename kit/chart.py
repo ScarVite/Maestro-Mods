@@ -12,15 +12,16 @@ NORMAL, LOW, ACCENT = range(3)                         # EScoreTokenType
 PATTERNS = {4: (DOWN, LEFT, RIGHT, UP), 3: (DOWN, RIGHT, UP)}  # classical conducting patterns
 COUNT_IN = 8
 
-# levels: 0 = one gesture per bar, 1 = half bar (Down/Up), 2 = every beat (full pattern), 3 = every half beat
+# Pattern levels: 0 = one gesture per bar, 1 = half bar (Down/Up), 2 = every beat (full pattern), 3 = every half beat.
+# `top` = highest level a difficulty may use; the levels actually used follow from the song's tempo and `tokens`.
 DIFFICULTIES = {
-    'Easy':   dict(levels=(0, 1), tokens=36, two=0.36, three=0.08, low=0.0, cues=10,
+    'Easy':   dict(top=1, tokens=36, two=0.36, three=0.08, low=0.0, cues=10,
                    dyn={'Crescendo': 2.5}),
-    'Medium': dict(levels=(1, 2), tokens=58, two=0.30, three=0.10, low=0.0, cues=13,
+    'Medium': dict(top=2, tokens=58, two=0.30, three=0.10, low=0.0, cues=13,
                    dyn={'Crescendo': 3.0, 'Decrescendo': 0.3}),
-    'Hard':   dict(levels=(2, 3), tokens=85, two=0.18, three=0.18, low=0.0, cues=20,
+    'Hard':   dict(top=3, tokens=85, two=0.18, three=0.18, low=0.0, cues=20,
                    dyn={'Crescendo': 3.5, 'Decrescendo': 1.1, 'Sustain': 5.0, 'Contain': 1.8}),
-    'Expert': dict(levels=(2, 3), tokens=125, two=0.14, three=0.18, low=0.10, cues=24,
+    'Expert': dict(top=3, tokens=125, two=0.14, three=0.18, low=0.10, cues=24,
                    dyn={'Crescendo': 4.5, 'Decrescendo': 1.6, 'Sustain': 7.0, 'Contain': 3.5}),
 }
 
@@ -97,8 +98,9 @@ def bar_tokens(bar, k, level, meter, g):
     return out
 
 
-def assign_levels(bars, active, meter, g, lo, hi, target, intensity, busy):
-    """Start every active bar at `lo`, then raise the most intense two-bar phrases until the token target is met."""
+def assign_levels(bars, active, meter, g, lo, hi, target, intensity, busy, subdivided):
+    """Start every active bar at `lo`, then raise the most intense two-bar phrases until the token target is met.
+    Half-beat gestures (level 3) only in `subdivided` bars, where the off-beats really carry notes."""
     level = {k: lo for k in active}
     cnt = lambda k, L: len(bar_tokens(bars[k], k, L, meter, g))
     total = sum(cnt(k, lo) for k in active)
@@ -108,7 +110,7 @@ def assign_levels(bars, active, meter, g, lo, hi, target, intensity, busy):
         for p in phrases:
             if total >= target: break
             for k in (2 * p, 2 * p + 1):
-                if level.get(k) == L - 1:
+                if level.get(k) == L - 1 and (L < 3 or k in subdivided):
                     total += cnt(k, L) - cnt(k, L - 1); level[k] = L
     return level
 
@@ -144,8 +146,9 @@ def find_dynamics(m, end, caps, minutes):
     return out
 
 
-def find_cues(m, end, names, rate, minutes, pos):
-    """At bar and half-bar starts, point at the section whose register rises / stands out most; Tutti when all rise."""
+def find_cues(m, end, names, rate, minutes, pos, free):
+    """At bar and half-bar starts where `free(beat)`, point at the section whose register rises / stands out most;
+    Tutti when all rise."""
     known = set(n for b in SECTION_BAND.values() for n in b)
     groups = {b: [n for n, _ in names.most_common() if n in SECTION_BAND[b]] for b in SECTION_BAND}
     groups[1] += [n for n, _ in names.most_common() if n not in known and n not in TUTTI]  # unknown → mid register
@@ -156,7 +159,7 @@ def find_cues(m, end, names, rate, minutes, pos):
     med = [statistics.median(m.band[b][:end]) for b in range(4)]
     cand = []
     for j in range(4, end):
-        if pos.get(j) not in (0, 2) or m.loud[j] < -30: continue
+        if pos.get(j) not in (0, 2) or m.loud[j] < -30 or not free(j): continue
         rise = [m.band[b][j] - statistics.mean(m.band[b][j - 4:j]) for b in range(4)]
         score = [rise[b] + 0.5 * (m.band[b][j] - med[b]) for b in range(4)]
         bonus = 2.0 if pos[j] == 0 else 0.0  # prefer downbeats
@@ -177,11 +180,34 @@ def find_cues(m, end, names, rate, minutes, pos):
     return out
 
 
-def make_charts(m, g, cut, info, meter=None, downbeat=None):
-    """Charts for all difficulties. `cut` = beat of the final cut-off; `downbeat` (seconds) pins the bar phase.
+def find_ending(m, last):
+    """(final, cut-off) beats. Like the base game, the conductor cuts off where the sound stops: the last beat before
+    it drops >= 10 dB into silence with no music after; for fade-outs, where it falls below -25 dB. Gestures run
+    until two beats before the cut-off; those are held (Sustain)."""
+    L = m.loud
+    release = [j for j in range(1, last) if L[j] > -30 and min(L[j + 1:j + 3]) < min(L[j] - 10, -30)
+               and max(L[j + 1:last + 1]) < -25]
+    cut = release[-1] if release else max((j for j in range(last + 1) if L[j] > -25), default=last)
+    return max(1, cut - 2), max(cut, 3)
+
+
+def anchor_moves(cues, start, table, m, min_gap=8.0):
+    """Turn the conducting anchor towards the section being cued (the angle the template uses for that section),
+    at most every `min_gap` seconds; the base game moves it ~24 times per song."""
+    cur, since, out = start, -1e9, [(0, start)]
+    for j, name in cues:
+        a = table.get(name)
+        if a and a != cur and m.beats[j] - since >= min_gap:
+            out.append((j, a)); cur, since = a, m.beats[j]
+    return out
+
+
+def make_charts(m, g, final, cut, info, meter=None, downbeat=None, choir=()):
+    """Charts for all difficulties. `final` / `cut` = beats of the final chord and its cut-off (find_ending);
+    `downbeat` (seconds) pins the bar phase; `choir` = beats where a choir enters (cued on every difficulty).
     Returns (charts, meta)."""
     gi = lambda j, half=0: COUNT_IN + j * g + half
-    last = cut - 2  # gestures stop where the final sustain begins
+    last = final  # gestures stop at the final chord, which is held (Sustain) until the cut-off
     meter, phase = detect_meter(m, last, meter)
     if downbeat is not None:
         phase = min(range(len(m.beats)), key=lambda j: abs(m.beats[j] - float(downbeat))) % meter
@@ -190,31 +216,55 @@ def make_charts(m, g, cut, info, meter=None, downbeat=None):
     active = {k for k, bar in enumerate(bars) if any(j < last and m.loud[j] > SILENT for j, _ in bar)}
     intensity = {k: statistics.mean(m.onset[j] + (m.loud[j] + 30) / 10 for j, _ in bars[k]) for k in active}
     busy = {k: statistics.mean(m.offbeat[j] for j, _ in bars[k]) for k in active}
+    # Off-beats at least 70 % as strong as the beats, and busier than usual: otherwise half-beat gestures feel
+    # off-beat (tested against the base charts: Danse Macabre Expert 52 % -> 89 % on official gestures).
+    typical = statistics.median(busy.values()) if busy else 0.0
+    subdivided = {k for k in active if busy[k] >= typical and busy[k] >= 0.7 * statistics.mean(m.onset[j] for j, _ in bars[k])}
     minutes = max(0.1, (m.beats[last] - m.beats[0]) / 60)
+    rate = [sum(len(bar_tokens(bars[k], k, L, meter, g)) for k in active) / minutes for L in range(4)]
     charts = {}
     for diff, cfg in DIFFICULTIES.items():
-        hi = min(cfg['levels'][1], 3 if g == 2 else 2)
-        lo = min(cfg['levels'][0], hi)
-        level = assign_levels(bars, active, meter, g, lo, hi, cfg['tokens'] * minutes, intensity, busy)
-        toks = [t for k in sorted(level) for t in bar_tokens(bars[k], k, level[k], meter, g)
-                if t[0] < last and m.loud[t[0]] > SILENT]
+        top = min(cfg['top'], 3 if g == 2 else 2)
+        # The two levels around the target rate: the same difficulty works at 70 BPM and at 160 BPM.
+        lo = max([L for L in range(top + 1) if rate[L] <= cfg['tokens']] or [0])
+        hi = min(lo + 1, top)
+        level = assign_levels(bars, active, meter, g, lo, hi, cfg["tokens"] * minutes, intensity, busy, subdivided)
+        # The conductor starts the orchestra with a two-hand Down on the first beat (as most base-game charts do).
+        toks = [(0, 0, DOWN)] + [t for k in sorted(level) for t in bar_tokens(bars[k], k, level[k], meter, g)
+                                 if 0 < t[0] < last and m.loud[t[0]] > SILENT]
         shape = [(d,) for _, _, d in toks]
         kind = [NORMAL] * len(toks)
+        shape[0], kind[0] = (DOWN, DOWN), ACCENT
+
+        # The off hand does dynamics and cues, so (like the base game) no two-hand gesture or cue during a dynamic.
+        dyn = find_dynamics(m, final - 1, cfg['dyn'], minutes) + [('Sustain', final, cut)]
+        held = lambda j: any(a <= j <= b for _, a, b in dyn)
 
         # Accents on the strongest hits: two hands on the loudest, one hand (three tokens) on the rest.
         stress = {0: 0.6, 2: 0.3}  # conductors stress beat 1 (and 3); clearly louder off-beat hits still win
-        cand = sorted((i for i, (j, h, _) in enumerate(toks) if h == 0 and m.loud[j] > -20),
+        cand = sorted((i for i, (j, h, _) in enumerate(toks) if i and h == 0 and m.loud[j] > -20),
                       key=lambda i: -(m.onset[toks[i][0]] + (m.loud[toks[i][0]] + 20) / 8 + stress.get(pos[toks[i][0]], 0)))
-        want, chosen = int(len(toks) * (cfg['two'] + cfg['three'])), set()
+        want, chosen = int(len(toks) * (cfg['two'] + cfg['three'])), {0}
         for i in cand:
-            if len(chosen) >= want: break
+            if len(chosen) > want: break
             if i - 1 not in chosen and i + 1 not in chosen: chosen.add(i)
+        chosen.discard(0)
         n_two = round(len(chosen) * cfg['two'] / (cfg['two'] + cfg['three'])) if chosen else 0
         for rank, i in enumerate(sorted(chosen, key=lambda i: -m.loud[toks[i][0]])):
             d = toks[i][2]
-            if rank < n_two: shape[i] = (d, d) if d in (DOWN, UP) else (DOWNLEFT, DOWNRIGHT)
+            if rank < n_two and not held(toks[i][0]): shape[i] = (d, d) if d in (DOWN, UP) else (DOWNLEFT, DOWNRIGHT)
             else: shape[i] = (d, d, d)
             kind[i] = ACCENT
+        two_hand = [toks[i][0] for i in range(len(toks)) if len(shape[i]) == 2]
+
+        # Cues: choir entrances first (every difficulty), then section entrances, never while both hands are busy.
+        busy_hands = set(two_hand)
+        free = lambda j: not held(j) and j not in busy_hands
+        entries = [next((x for x in range(j, j + 5) if free(x)), None) for j in choir]
+        cues = [(j, info['choir_cue']) for j in entries if j is not None and info['choir_cue']]
+        cues += find_cues(m, last, info['cue_names'], cfg['cues'], minutes, pos,
+                          lambda j: free(j) and all(abs(j - c) > 2 for c, _ in cues))
+        cues.sort()
 
         # Soft gestures in the quietest passages.
         if cfg['low']:
@@ -222,13 +272,12 @@ def make_charts(m, g, cut, info, meter=None, downbeat=None):
             for i in singles[:int(len(toks) * cfg['low'])]:
                 if m.loud[toks[i][0]] < -12: kind[i] = LOW
 
-        dyn = [(t, gi(j), gi(e)) for t, j, e in find_dynamics(m, cut - 3, cfg['dyn'], minutes)]
-        dyn += [('Sustain', gi(cut - 2), gi(cut)), ('Cut', gi(cut), gi(cut) + 1)]
         charts[diff] = dict(
             tokens=[(gi(j, h), shape[i], kind[i]) for i, (j, h, _) in enumerate(toks)],
-            dynamics=sorted(dyn, key=lambda d: d[1]),
-            cues=[(gi(j), name) for j, name in find_cues(m, last, info['cue_names'], cfg['cues'], minutes, pos)],
-            anchors=[(COUNT_IN, info['anchor'])],
+            dynamics=sorted([(t, gi(j), gi(e)) for t, j, e in dyn] + [('Cut', gi(cut), gi(cut) + 1)], key=lambda d: d[1]),
+            cues=[(gi(j), name) for j, name in cues],
+            anchors=[(gi(j), a) for j, a in anchor_moves(cues, info['anchor'], info['section_anchor'], m)],
+            flat_anchors=[(gi(j), a) for j, a in anchor_moves(cues, info['flat_anchor'], info['flat_section_anchor'], m)],
             camera=camera_spans(bars, active, info['camera'], gi),
             minutes=minutes)
     return charts, dict(meter=meter, downbeats={j for j, p in pos.items() if p == 0})

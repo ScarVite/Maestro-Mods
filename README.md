@@ -13,8 +13,8 @@ flat-screen, a full orchestra on stage, and gestures that follow the music.
 - Pure Python standard library (3.9+) plus **ffmpeg**. No Unreal Engine or modding tools needed.
 - The repo contains no game files and no music: everything is built from *your* game install and *your* audio files.
 
-> **Status:** builds and passes all checks, but has **not been played in the game yet**.
-> See [Open questions](TECHNICAL.md#9-open-questions).
+> **Status:** tested in-game: songs load and show with title, composer and cover, and music plays. Gameplay was
+> reworked after the first play test (timing, start, ending, hand conflicts, choir), see [TECHNICAL.md](TECHNICAL.md#7-code-review-findings-fixed).
 
 ## Setup (once)
 
@@ -68,6 +68,7 @@ Put a json file next to the audio with the same name (`songs/My Song.json` for `
   "meter": 4,
   "downbeat": 6.3,
   "preview_start": 60,
+  "choir": "1:03-1:22, 3:10-3:40",
   "cover": "my cover.png",
   "composer_image": "soken.jpg"
 }
@@ -78,8 +79,9 @@ Put a json file next to the audio with the same name (`songs/My Song.json` for `
 | `title`, `composer`, `composer_description`, `description`, `year` | Text in the game's book. Defaults come from the file's tags. |
 | `id` | Internal name (default: made from the title). Letters/digits/`_`, must start with a letter and must not end in `_<number>`. |
 | `audio` | In a `song.json`: the audio file, if the folder holds more than one. |
-| `template` | Base-game song whose orchestra, stage and musician motions are used (default `Dvorak_FromTheNewWorld`, full symphony orchestra). Run `python maestro_mods.py templates` for the list. Prokofiev *Battle on the Ice* adds a choir; Vivaldi *Winter* is strings and harpsichord. |
-| `bpm_hint` | Tempo you want to conduct, if the detected one is half or double what you expect. |
+| `template` | Base-game song whose orchestra and musician motions are used (default `Dvorak_FromTheNewWorld`, full symphony orchestra; with `choir`: `Prokofiev_BattleIce`, orchestra + choir). Run `python maestro_mods.py templates` for the list. Vivaldi *Winter* is strings and harpsichord. |
+| `choir` | Where a choir sings, e.g. `"1:03-1:22, 3:10-3:40"` (or `[[63, 82], [190, 220]]` in seconds). The choir on stage sings only there, and every difficulty cues you to point at it when it comes in. Without it the choir stays silent. |
+| `bpm_hint` | Tempo you want to conduct, if the detected one is half or double what you expect (the gesture density per difficulty adapts either way). |
 | `meter` | `3` for waltz-like music, `4` otherwise. Detected automatically. |
 | `downbeat` | Time in seconds of any "1" of a bar, if the detected bar start is off. |
 | `beats_file` | Text file with your own beat times in seconds (one per line). Replaces beat detection completely. |
@@ -100,9 +102,9 @@ Each build writes `build/<id>/`:
 The build log shows what each difficulty got, e.g.:
 
 ```
-[FFXIV_FromTheHeavens] 76 BPM, 4/4, music ends at 272.8 s
-    Easy    36 gestures/min (58 two-hand, 13 accents, 0 soft), 45 cues, 7 Crescendo, 1 Sustain, 1 Cut
-    Expert  126 gestures/min (80 two-hand, 102 accents, 23 soft), 108 cues, 7 Crescendo, 6 Sustain, 4 Decrescendo, 2 Contain, 1 Cut
+[FromTheHeavensOrchestralVersion] 144 BPM, 4/4, final chord at 270.4 s, cut-off at 271.9 s
+    Easy    37 gestures/min (50 two-hand, 20 accents, 0 soft), 45 cues, 11 Crescendo, 1 Sustain, 1 Cut
+    Expert  117 gestures/min (59 two-hand, 109 accents, 36 soft), 75 cues, 12 Sustain, 5 Decrescendo, 12 Crescendo, 5 Contain, 1 Cut
 ```
 
 ## How the gameplay is generated
@@ -110,20 +112,27 @@ The build log shows what each difficulty got, e.g.:
 | | Easy | Medium | Hard | Expert |
 |---|---|---|---|---|
 | Gestures per minute (base game median) | ~36 | ~58 | ~85 | ~125 |
-| Pattern | one gesture per bar or half bar, Down/Up | half bars, full pattern in intense passages | full pattern on every beat | full pattern, quick Down/Up subdivisions in busy passages |
+| Pattern | one gesture per bar or half bar, Down/Up | half bars, full pattern in intense passages | full pattern, sparser in calm passages | full pattern; quick Down/Up on half beats only where the music moves in half beats |
 | Two-hand gestures | 36 % | 30 % | 18 % | 14 % |
 | Soft gestures (quiet passages) | – | – | – | 10 % |
 | Dynamics | crescendos | + decrescendos | + sustains, quiet "contain" passages | more of everything |
 | Section cues per minute | 10 | 13 | 20 | 24 |
 
-- **Pattern**: the classical conducting figures, Down–Left–Right–Up in 4/4 and Down–Right–Up in 3/4. The beat,
-  bar start and meter are detected from the audio.
+- **Start**: every difficulty opens with a **two-hand Down** on the first audible beat, after an 8-beat count-in.
+- **Pattern**: the classical conducting figures, Down–Left–Right–Up in 4/4 and Down–Right–Up in 3/4. The beat follows
+  the song's tempo as it changes (sections, speeding up), and bar start and meter are detected from the audio.
+  Density adapts to the tempo, so a difficulty feels the same at 70 and at 160 BPM.
 - **Accents** go on the strongest hits, preferring the "1" of the bar. Two hands go on the loudest.
 - **Crescendo / decrescendo** go where the music really gets ≥ 6 dB louder or softer within a few beats.
-  **Sustain** goes on held chords, **Contain** on the quietest passages, and the final **cut-off** where the sound ends.
+  **Sustain** goes on held chords, **Contain** on the quietest passages, and the final **cut-off** on the beat where
+  the sound stops (not on the reverb tail), with the last two beats held.
+- **One hand at a time**: the off hand does dynamics and cues, so like in the base game there is never a two-hand
+  gesture or a cue during a crescendo/sustain/contain, and never a cue on the same beat as a two-hand gesture.
 - **Cues** point at the section whose register enters or stands out: low → cellos, basses, timpani, bassoons;
   high → flutes, violins, cymbals; loud entrances across the board → *Tutti*.
-  Only sections that exist in the template's orchestra are used.
+  Only sections that exist in the template's orchestra are used. Choirs are only cued where `choir` says they sing.
+- **Anchor**: the spot where gestures appear turns towards the section being cued (left/centre/right of the stage,
+  using the angles the template uses for that section), at most every 8 seconds.
 - **Flat-screen** mode gets the same chart plus camera changes every few bars.
 
 Details and the statistics behind these numbers are in [TECHNICAL.md](TECHNICAL.md).
@@ -131,6 +140,8 @@ Details and the statistics behind these numbers are in [TECHNICAL.md](TECHNICAL.
 ## Limitations
 
 - Cues are chosen by frequency range, not by recognising instruments, so a cue may point at the horns when the cellos play.
+- Choirs aren't detected automatically: mark them with `choir`.
+- Songs with very free tempo (rubato) are tracked less precisely; `beats_file` gives full control.
 - Songs without any image keep the template's cover. Musicians use the template's motions, re-timed to your song.
 - Custom songs don't post to Steam leaderboards and don't award achievements (on purpose).
 - Builds are not byte-identical between runs: ffmpeg gives each Ogg stream a random serial number.
@@ -156,6 +167,7 @@ kit/texture.py      uncompressed UI textures (covers, portraits)
 kit/uasset.py       UE 4.27 cooked package reader/writer (tagged properties)
 kit/pak.py          pak v11 reader/writer
 kit/verify.py       post-build checks
+tools/evaluate.py   scores the generator against the base game's own charts (see TECHNICAL.md)
 songs/              your audio (+ optional json); audio is git-ignored
 build/              per-song cache and check files (git-ignored)
 TECHNICAL.md        game internals, file formats, algorithms, test results
