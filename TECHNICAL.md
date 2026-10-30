@@ -1,8 +1,8 @@
 # Technical notes
 
-How Maestro stores songs, what the kit changes, and the binary formats it reads and writes.
-Everything here was reverse-engineered from the shipped game files (Steam build, `Maestro-Win64-Shipping.exe`
-4.27.2.0, exe dated 2026-08-10). Items marked **unverified** are inferred and have not been confirmed in-game.
+How Maestro stores songs, how the kit generates gameplay, and the binary formats it reads and writes.
+Everything was reverse-engineered from the shipped game files (Steam build, `Maestro-Win64-Shipping.exe` 4.27.2.0,
+exe dated 2026-08-10). Items marked **unverified** are inferred and have not been confirmed in-game.
 
 ## 1. The game
 
@@ -16,20 +16,11 @@ Everything here was reverse-engineered from the shipped game files (Steam build,
 
 ### DLC and content discovery
 
-`Maestro/Config/DefaultGame.ini` (inside the pak) contains:
-
-```ini
-+PrimaryAssetTypesToScan=(PrimaryAssetType="ContentPackage",AssetBaseClass=/Script/MaestroMeta.ContentPackage,...,Directories=((Path="/Game")),...)
-[Maestro/DLCToAssetName]
-+DLCMap=Maestro_DLC_Barbarian=pakchunk1-
-...
-+DLCMap=Maestro_DLC_AOT=pakchunk8-
-```
-
-DLCs are additional `pakchunkN` files. Each ships a `ContentPackage` asset (`DA_Content_<DLC>`, with a
-`DLCKey` such as `Maestro_DLC_Live`). However `Maestro/AssetRegistry.bin` in the base pak **already lists every
-DLC asset**, so the asset manager finds packages through that registry. A mod can't simply drop in a new
-`ContentPackage`: it would not be in the registry. Hence the kit overrides an existing list asset instead (section 3).
+`Maestro/Config/DefaultGame.ini` (inside the pak) scans `ContentPackage` primary assets under `/Game`, and maps DLCs
+to extra pak chunks (`Maestro_DLC_Barbarian=pakchunk1-` … `Maestro_DLC_AOT=pakchunk8-`). Each DLC ships a
+`ContentPackage` (`DA_Content_<DLC>`, with a `DLCKey`). However `Maestro/AssetRegistry.bin` in the base pak
+**already lists every DLC asset**, so a mod can't simply add a new `ContentPackage`: it wouldn't be in the registry.
+Instead the kit overrides an existing list asset (section 3).
 
 ### How a track is reached
 
@@ -45,37 +36,80 @@ That's why a new entry in `DA_Tracks` pointing at a package in a mod pak is enou
 
 ## 2. Anatomy of a song
 
-Using `/Game/Scores/Vivaldi_Winter/` as example (classes from `/Script/MaestroMeta`, `/Script/MaestroGameplay`,
-`/Script/MaestroMusicians`):
+Example: `/Game/Scores/Vivaldi_Winter/`. Classes come from `/Script/MaestroMeta`, `/Script/MaestroGameplay` and `/Script/MaestroMusicians`.
 
 | Asset | Class | Notes |
 |---|---|---|
 | `DA_Track_<Song>` | `TrackAsset` | `Easy/Medium/Hard/Expert` (→ map assets), `OrchestraConfigAsset`, `Name`, `Composer`, `ComposerDescription`, `Year`, `Description` (FText from string table `ST_Scores_BaseGame`), `TrackPreview`, `ScoreImage`, `CardImage`, `LoudnessNRT` (soft refs) |
 | `Map_<Song>_<Diff>` | `MaestroMapAsset` | `Score`, `FlatScreenScore`, `OrchestraScore` (soft refs), `AchievementTag_FiveStars`, `LeaderboardTag` (GameplayTag), `ScoringKey`, `Key` (names, used for saves), `Name`, `Icon`, `bIsReleased`, `bUnlockedByDefault`, `bUnlockedByDefault_Switch` |
-| `Score_<Song>_<Diff>`, `FlatScreen/Score_<Song>_Flat_<Diff>` | `ScoreAsset` | The chart, see below. VR and flat-screen have separate charts. |
-| `ScoreSoundAsset/<Song>` | `SoundWave` | The music, 48 kHz stereo Ogg Vorbis stored inline |
+| `Score_<Song>_<Diff>`, `FlatScreen/Score_<Song>_Flat_<Diff>` | `ScoreAsset` | The chart (below). VR and flat-screen have separate charts; flat ones add `CameraAnchorOverrides`. |
+| `ScoreSoundAsset/<Song>` | `SoundWave` | The music: 48 kHz stereo Ogg Vorbis, stored inline |
 | `ScoreSoundAsset/FailMode_*` | `SoundWave` | "Orchestra falls apart" version, crossfaded in by the cue (`Fade` parameter) |
-| `ScoreSoundAsset/*_Cue` | `SoundCue` | Mixer + two `ParamCrossFade` nodes (`Fade`, `Roto`) over two wave players (music, fail mode); has `Duration` |
+| `ScoreSoundAsset/*Cue*` | `SoundCue` | Mixer + `ParamCrossFade` nodes (`Fade`, `Roto`) over the music and fail-mode wave players; has `Duration` |
 | `ScoreSoundAsset/ASY_*` | `LoudnessNRT` (AudioSynesthesia) | Precomputed loudness analysis of the music |
 | `/Game/Scores/AllTracks_Preview/PREVIEW_<Song>` | `SoundWave` | ~11 s mono menu preview |
 | `Orchestra_Config/DA_Orchestra_*`, `DA_VenueConfig_*` | `OrchestraConfigAsset`, venue config | Which musicians sit where |
-| `Musicians/OrchestraScore_<Song>` | | References per-instrument score assets |
-| `Musicians/<Instr>/<Instr>Score` | `StringScoreAsset` etc. | `CursorCurve`, `PitchCurve`, `IdleCurve`, `LookAtCurve` (+ `NotesFrequency`, `Amplitude` for winds/percussion) |
-| `Musicians/<Instr>/<Instr>_Cursor` … | `CurveFloat` | Animation curves (rich curve keys) driving the musicians |
+| `Musicians/OrchestraScore_<Song>` | `OrchestraScoreAsset` | `MusiciansScoreAssets`: map musician name → per-instrument score asset |
+| `Musicians/<Instr>/<Instr>Score` | `StringScoreAsset`, `PercussionScoreAsset`, … | References `CurveFloat`s: `CursorCurve`, `PitchCurve`, `IdleCurve`, `LookAtCurve`, `NotesFrequencyCurve`; percussion `HandsData[]` = {`AmplitudeCurve`, `CursorCurve`} |
+| `Musicians/<Instr>/<Instr>_*` | `CurveFloat` | Animation curves, **keyed in seconds of the song's audio** (`FloatCurve.Keys`, `RichCurveKey`s); some keys share a time (steps) |
 
-### `ScoreAsset` (the chart)
+### 2.1 `ScoreAsset` (the chart)
+
+Enum names and values were read from the reflection tables in the game executable: name strings followed by
+`(pointer, value)` pairs.
 
 | Property | Type | Meaning |
 |---|---|---|
 | `Sound` | soft ref | The `SoundCue` |
-| `Beats` | `float[]` | Time in seconds of every beat the player conducts. Beats 0–7 are a **count-in** at a steady tempo before the music; the audio contains matching silence (Vivaldi: 6.1 s silence, beat 8 at 6.29 s). Beats continue past the end of the music. |
+| `Beats` | `float[]` | **Time grid** in seconds. Entries 0–7 are the **count-in** before the music, at conducting tempo (the audio contains matching silence: Vivaldi has 6.1 s of silence, entry 8 at 6.29 s). After that it's a fine grid: in slower songs it's the half beat (Vivaldi: count-in 0.79 s apart, grid 0.39–0.41 s; Mozart's grid is 301 per minute). It continues past the end of the music. Every other array indexes into it. |
 | `NumInitialBeatsToSkip` | int | `8` in every base-game score: the count-in length |
 | `ApplauseTime` | float | Roughly when the sound ends |
-| `ScoreBeats` | `ScoreBeat[]` | `BeatIndex`, `Tokens` (byte array, values 0–5), `TokenType` (byte 0/1/2). Gesture prompts on beats. Easy is sparse (Vivaldi: 92 items), Expert is nearly every beat (443). Tokens cycle 1,2,3,0 in Expert (looks like 4/4 beat positions); `TokenType 2` carries multi-token groups such as `(1,1,1)` or `(4,5)`. **Exact meaning unverified.** |
-| `ScoreDynamics` | `ScoreDynamics[]` | `DynamicsType` (`EDynamicsType::Crescendo`, `Decrescendo`, `Sustain`, `Contain`, `Cut`), `Instrument` (name such as `Score_400_90`), `MusicianIds` (names), `BeatIndexBegin`, `BeatIndexEnd`. Every score ends with `Sustain` followed by a one-beat `Cut` (the final cut-off). |
-| `ScoreInstruments` | `ScoreInstrument[]` | `BeatIndexBegin`, `Instrument`: which group is in focus from that beat on |
-| `ScoreCues` | `ScoreCue[]` | `BeatIndex`, `Instrument` (section names like `Violin2`, `Harpsichord`, `Strings`, `Violins`, `Tutti`): "point at this section" prompts |
-| `HashSignature` | string | 32 hex chars, an MD5-sized hash. Doesn't match MD5 of any single property or of the export data. **Purpose unknown**; the kit keeps the template's value. |
+| `ScoreBeats` | `ScoreBeat[]` | Gestures: `BeatIndex`, `Tokens` (`EScoreToken[]`), `TokenType` (`EScoreTokenType`) |
+| `ScoreDynamics` | `ScoreDynamics[]` | `DynamicsType` (`EDynamicsType`), `Instrument` (stage anchor, see below), `MusicianIds` (musician names), `BeatIndexBegin`, `BeatIndexEnd`. Every score ends with `Sustain` followed by a one-step `Cut` (the final cut-off). |
+| `ScoreInstruments` | `ScoreInstrument[]` | `BeatIndexBegin`, `Instrument`: stage anchor in focus from that index (an "anchor override") |
+| `ScoreCues` | `ScoreCue[]` | `BeatIndex`, `Instrument`: section to point at (`Violin2`, `Trumpet`, `Woodwinds`, `Brass`, `Strings`, `Tutti`, `Choir_Tutti`, …) |
+| `CameraAnchorOverrides` | `CameraAnchorOverride[]` | Flat-screen only: `AnchorIndex`, `BeatIndexBegin`, `BeatIndexEnd` (camera angle for a span) |
+| `HashSignature` | string | 32 hex chars. The exe has a `ComputeHashSignature` function, but no MD5 of any single property or combination of up to three properties/fields matches. **Purpose unknown**; the kit keeps the template's value. |
+
+| Enum | Values |
+|---|---|
+| `EScoreToken` | `0 Up`, `1 Down`, `2 Left`, `3 Right`, `4 DownLeft`, `5 DownRight` |
+| `EScoreTokenType` | `0 Normal`, `1 Low` (soft gesture), `2 Accent` |
+| `EDynamicsType` | `Crescendo`, `Decrescendo`, `Sustain`, `Contain`, `Fermata` (unused by the base game), `Cut` |
+| `EScoreSectionType` | `Token`, `Dynamic`, `Cue`, `AnchorOverride` |
+
+Anchors are names like `Score_400_90`: the suffix is an angle across the stage (40, 65, 90, 115, 140, 165; 90 = centre,
+used most).
+
+How gestures are encoded (all 80 base-game charts):
+
+- **One token** = a single gesture, `Normal` or `Low`.
+- **Two tokens** = a **two-hand** gesture, always `Accent`: `(Down,Down)`, `(Up,Up)`, `(DownLeft,DownRight)`, rarely `(DownRight,DownLeft)`.
+- **Three tokens** = `(X,X,X)`, always `Accent`: a one-hand accent in direction X.
+- The executable has `IsTwoHandsScoreBeat` and `IsTwoHandsOrAccentScoreBeat`, and separate validation inputs for each direction and for the second hand.
+
+### 2.2 Base-game chart statistics
+
+Medians over the 20 base songs (Mendelssohn Hebrides Part 2 Expert is skipped: it has one gesture):
+
+| | Easy | Medium | Hard | Expert |
+|---|---|---|---|---|
+| Gestures / minute (range) | 39 (16–58) | 61 (25–74) | 87 (71–138) | 132 (88–214) |
+| Median seconds between gestures | 0.89 | 0.60 | 0.47 | 0.41 |
+| Two-hand share | 39 % | 33 % | 18 % | 15 % |
+| One-hand accent (3 tokens) share | 11 % | 10 % | 20 % | 19 % |
+| `Low` gestures | 0 | 0 | 0 | 1,086 total (≈10 %) |
+| Cues / minute | 12 | 14 | 22 | 25 |
+| Dynamics used | Crescendo (+ ending) | Crescendo, rare Decrescendo | + Sustain, Contain, Decrescendo | same, more |
+
+Most common gesture transitions:
+- **Easy:** `Down→Up` / `Up→Down` (a 2-beat pattern).
+- **Hard / Expert:** `Up→Down`, `Right→Up`, `Left→Right` and `Down→Left` (the 4/4 figure Down–Left–Right–Up), plus long `Down↔Up` runs.
+- **Waltz:** Danse Macabre uses `Down→Right→Up` (3/4).
+
+Other facts:
+- Dynamics overlap gestures more often than not, so they are a separate channel.
+- 57 % of cues fall on a step without a gesture.
 
 ## 3. What the mod does
 
@@ -84,36 +118,52 @@ One pak, `MaestroCustomSongs_P.pak`, placed in `Content/Paks/~mods/`:
 - The `_P` suffix gives the pak patch priority over the base pak (UE4 pak ordering), and UE4 scans
   `Content/Paks/` recursively, so `~mods/` works. **Unverified for this game.**
 - It contains a modified copy of `/Game/LEVEL/Teatro/DA_Tracks` with one soft path appended per custom song.
-  This is the only base-game asset overridden, and the reason all songs must share one pak.
-- Each song lives under `/Game/Mods/<id>/…`, a clone of the template song folder plus its preview.
+  This is the only base-game asset overridden, and the reason all songs share one pak.
+- Each song lives under `/Game/Mods/<id>/…`: a clone of the template song folder plus its preview.
 
 ### Building a song (`kit/song.py`)
 
-1. **Clone.** Every package under `/Game/Scores/<Template>/` and the template's preview is read from the base pak.
-   In each name map: `<Template>` → `<id>`, `/Game/Scores/<id>/` → `/Game/Mods/<id>/`, preview path → `/Game/Mods/<id>/PREVIEW_<id>`.
-   Achievement and leaderboard gameplay tags are renamed to `None`. That keeps custom songs from posting to the
-   template's Steam leaderboard, or creating new ones. **Effect of a `None` tag in-game is unverified.**
-   The package GUID is replaced with `md5(new package name)`.
-2. **Audio** (ffmpeg): pad the start so the first music beat falls after 8 count-in beats, then encode 48 kHz stereo Vorbis (`-q:a 6`).
-   Also encode a fail-mode variant (`vibrato=f=4:d=0.6`, same length) and a 12 s mono preview with fades.
-   SoundWave `Duration`, `TotalSamples` (= last Ogg granule position), `NumChannels` and `SampleRate` are updated,
-   and `SoundCue.Duration` too.
-3. **Beat map**, see section 5.
-4. **Chart**: `Beats` = count-in + music beats + 16 extrapolated tail beats. The template's `ScoreBeats`,
-   `ScoreCues`, `ScoreInstruments` and `ScoreDynamics` are split into a *body* (beat 8 up to 8 beats before the
-   template's `Cut`) and an *ending*. The body is tiled in whole bars (multiple of 4 beats) over the new body and cut off where it no longer fits.
-   The ending is shifted so the template's `Cut` lands on the new cut beat. All four difficulties and both VR and flat-screen charts get this treatment.
-5. **Loudness**: recomputed from the encoded music (section 4.6), scaled so its peak energy matches the template's.
-6. **Texts**: `TrackAsset` and `MaestroMapAsset` texts become culture-invariant FText literals (no string table).
-   `bIsReleased` / `bUnlockedByDefault*` are set to true.
-7. **Verify** (`kit/verify.py`): every package in the new pak parses and round-trips byte-exact. Every `/Game/…`
-   name resolves to a package in the mod pak or the base pak. Each inline audio payload offset points at `OggS`.
-   Beats strictly increase, and every chart index is within `Beats`. A failing pak is deleted.
+1. **Settings**: from `song.json` / `<audio>.json`, else the audio's tags (ffprobe), else the file name. The id is CamelCase ASCII from the title.
+2. **Clone**: every package of the template folder and its preview is read from the base pak.
+   - **Renaming:** only names under the template's folder or its preview path are rewritten (`/Game/Mods/<id>/…`), plus bare object names containing the template name. Shared assets (covers, sound classes, submixes) keep their paths.
+   - **Tags:** achievement and leaderboard gameplay tags become `None`, so custom songs never post to Steam leaderboards or create new ones. **Effect of a `None` tag in-game is unverified.**
+   - **GUID:** each package gets `md5(new package name)` as its GUID.
+3. **Audio** (ffmpeg):
+   - **Analysis:** bands, onsets and beats, see section 5.
+   - **Count-in pad:** prepend silence so 8 count-in steps fit before the first beat.
+   - **Loudness:** match the template's music. The gain is the template's integrated loudness (EBU R128) minus your song's, limited to ±20 dB, and kept at least 1 dB below your song's true peak.
+   - **Encoding:** 48 kHz stereo Vorbis `-q:a 6`, a fail-mode variant (`vibrato=f=4:d=0.6`, same length) and a 12 s mono preview with fades.
+   - **Metadata:** SoundWave `Duration`, `TotalSamples` (= last Ogg granule position), `NumChannels` and `SampleRate` are updated, and `SoundCue.Duration` too.
+4. **Timeline**:
+   - **Grid:** the beat grid is the beats, plus half beats when the beat is ≥ 0.45 s (≤ 133 BPM).
+   - **Count-in:** spaced one beat (two below 0.45 s).
+   - **Cut-off:** the cut beat is the first beat at or after (end of sound − half a beat), where the end of sound is the last 10 ms frame within 40 dB of the peak. Beats are extrapolated up to it.
+   - **Tail:** 16 grid steps follow.
+5. **Charts**: generated from the music, see section 6.
+6. **Musician animation**: every `CurveFloat` key time is warped from the template's timeline onto the new one.
+   - **Mapping:** template time → fractional template grid index. Indices past the count-in are scaled by (new cut − 8)/(template cut − 8), then mapped back to time on the new grid. Tangents are divided by the local stretch.
+   - **Effect:** bows, breaths and hits keep their order and shape but follow your beats, and the template no longer needs to be as long as your song.
+7. **Loudness analysis**: recomputed from the encoded music (section 4.6), scaled so its peak energy matches the template's.
+8. **Texts**: culture-invariant FText literals (no string table); missing fields become empty, never the template's text.
+   `bIsReleased` / `bUnlockedByDefault*` are set to true. `CardImage` (composer portrait) points at the game's
+   "unknown composer" silhouette `TRACK_LORE/COMPOSER/T_Unknown_Wellerman`; the cover stays the template's.
+9. **Cache**: the song's finished files go to `build/<id>/assets.zip`.
+   - **Cache key:** the kit's source, the song settings, the audio file's size and modification time, the beats file and the game pak's size.
+   - **Unchanged songs** are reused in about a second.
+10. **Verify** (`kit/verify.py`) runs on the whole pak before it replaces the installed one; a failing pak is discarded. Checks:
+   - every package parses and round-trips byte-exact;
+   - every `/Game/…` name resolves to a package in the mod pak or the base pak;
+   - each inline audio payload offset points at `OggS`;
+   - grid times strictly increase, and every chart index lies within the grid;
+   - spans don't end before they start;
+   - every gesture is valid (1–3 tokens of 0–5; multi-token ⇔ `Accent`);
+   - animation curve keys are in order.
 
 ## 4. Binary formats
 
 All little-endian. `FString` = `int32 len` (incl. NUL; negative = UTF-16 code units) + bytes.
-`FName` in packages = `int32 index into name map` + `int32 number` (number `n>0` renders as `name_{n-1}`).
+`FName` in packages = `int32 index into name map` + `int32 number` (number `n>0` renders as `name_{n-1}`; FName never
+splits a suffix with a leading zero such as `_01`).
 
 ### 4.1 Package summary (`.uasset` head), UE4.27 cooked
 
@@ -134,8 +184,8 @@ i32 preloadDependencyCount, preloadDependencyOffset
 The name map follows the summary directly: `FString` + `u16 nonCaseHash, u16 caseHash` per entry.
 **The 4.27 loader ignores those hashes**, so new names get zeros and existing ones keep theirs (round-trips stay byte-exact).
 Changing the name map shifts everything behind it: every `*Offset` above, `totalHeaderSize`, each export's
-`SerialOffset` (absolute in uasset+uexp) and `bulkDataStartOffset`. `kit/uasset.py` keeps the rest of the
-header as raw bytes and patches those fields.
+`SerialOffset` (absolute in uasset+uexp) and `bulkDataStartOffset`. `kit/uasset.py` keeps the rest of the header as
+raw bytes and patches those fields.
 
 Import (28 bytes): `FName classPackage, FName className, i32 outer, FName objectName`.
 Export (104 bytes): `i32 class, super, template, outer; FName name; u32 flags; i64 serialSize, serialOffset; ...`.
@@ -150,13 +200,17 @@ type extras: Struct → FName structName + guid[16]; Bool → u8 value (size 0);
 u8 hasGuid [+ guid[16]] | value[size]
 ```
 
-`ArrayProperty` of structs: `i32 count`, then one inner tag (`name, "StructProperty", size of all elements, 0, structName, guid, 0`),
-then the elements, each a tagged list ending in `None`. Native structs such as `RichCurveKey` are binary and stay untouched.
+`ArrayProperty` of structs: `i32 count`, then one inner tag (`name, "StructProperty", size of all elements, 0, structName, guid, 0`).
+The inner tag is written even for empty arrays. Then come the elements, each a tagged list ending in `None`.
+Chart structs (`ScoreBeat`, `ScoreCue`, `ScoreDynamics`, `ScoreInstrument`, `CameraAnchorOverride`) are tagged, and
+their struct GUID is zero. `TokenType` is a `ByteProperty` with enum name `None`, `Tokens` an `ArrayProperty` of
+`ByteProperty`, `DynamicsType` an `EnumProperty` (`EDynamicsType`). `RichCurveKey` is native binary (27 bytes:
+`u8 interpMode, tangentMode, tangentWeightMode; f32 time, value, arriveTangent, arriveTangentWeight, leaveTangent, leaveTangentWeight`).
 
 ### 4.3 FText
 
 String-table text (as shipped): `u32 flags | i8 historyType 11 | FName tableId | FString key`.
-The kit writes **culture-invariant** text: `u32 flags=2 | i8 -1 | u32 hasString=1 | FString text`.
+The kit writes **culture-invariant** text: `u32 flags=2 | i8 -1 | u32 hasString=1 | FString text` (UTF-16 when non-ASCII).
 
 ### 4.4 Soft object path
 
@@ -198,56 +252,171 @@ Index (at `indexOffset`): `FString mount "../../../" | i32 fileCount | u64 pathH
 i32 1, i64 off, i64 size, sha1 (path-hash index) | i32 1, i64 off, i64 size, sha1 (full directory index) |
 i32 encodedSize + encoded entries | i32 0`.
 
-- Encoded entry (uncompressed): `u32 bits` (bit31 offset fits u32, bit30 size fits u32, bit29 compressed size fits u32,
+- **Encoded entry** (uncompressed): `u32 bits` (bit31 offset fits u32, bit30 size fits u32, bit29 compressed size fits u32,
   bits 23–28 compression method, 6–21 block count, 0–5 block size), then offset and size.
-- Path-hash index: `i32 n + {u64 hash, i32 encodedOffset}`, then a "pruned" directory index (the kit writes the full one).
+- **Path-hash index:** `i32 n + {u64 hash, i32 encodedOffset}`, then a "pruned" directory index (the kit writes the full one).
   The hash is **FNV-1a 64 over the lower-cased path as UTF-16LE, with offset basis `0xcbf29ce484222325 + seed`**.
   Verified against 500 entries of the official pak.
-- Full directory index: `i32 nDirs + {FString dir ("Maestro/Content/X/", root "/"), i32 n + {FString file, i32 encodedOffset}}`.
+- **Full directory index:** `i32 nDirs + {FString dir ("Maestro/Content/X/", root "/"), i32 n + {FString file, i32 encodedOffset}}`.
   Every parent directory appears, with an empty file map.
-- Footer, 221 bytes: `guid[16] 0 | u8 encryptedIndex 0 | u32 0x5A6F12E1 | u32 11 | i64 indexOffset | i64 indexSize | sha1(index) | 5 × char[32] compression names`.
+- **Footer** (221 bytes): `guid[16] 0 | u8 encryptedIndex 0 | u32 0x5A6F12E1 | u32 11 | i64 indexOffset | i64 indexSize | sha1(index) | 5 × char[32] compression names`.
 
-## 5. Beat detection (`kit/audio.py`)
+## 5. Audio analysis (`kit/audio.py`)
 
 Stdlib-only. ffmpeg decodes to 11,025 Hz.
 
-1. **Onset envelope**: four bands (low-pass 200 Hz, band-pass 500 Hz and 1.6 kHz, high-pass 3.5 kHz) via an ffmpeg
-   filter graph. Per band, log-energy in 46 ms windows every 23 ms. Sum of positive differences across bands,
-   minus a 0.5 s moving average, normalised.
-2. **Tempo**: autocorrelation over 45–200 BPM, weighted by a log-normal prior around 100 BPM (or `bpm_hint`, with a narrower prior).
-3. **Beats**: dynamic-programming tracker (Ellis 2007, tightness 100) that allows gaps from half to twice the period, so it follows tempo drift.
-4. **Count-in** spacing = one beat period, or two if the beat is faster than 0.45 s (base-game count-ins are 0.5–0.8 s apart).
-5. **End of music** = last 10 ms frame within 40 dB of peak energy. The cut beat is the first beat at or after (end − half a period).
-   Missing beats up to it are extrapolated.
+1. **Bands**: an ffmpeg filter graph splits the mono mix into four bands: low-pass 200 Hz, band-pass 500 Hz,
+   band-pass 1.6 kHz (1.5 octaves each) and high-pass 3.5 kHz. Energy per band in 46 ms windows every 23 ms.
+2. **Onset envelope**: the sum over bands of the positive log-energy change, minus a 0.5 s moving average,
+   normalised to unit RMS.
+3. **Tempo**: autocorrelation over 45–200 BPM, weighted by a log-normal prior around 100 BPM (or `bpm_hint`, with a narrower prior).
+4. **Beats**: dynamic-programming tracker (Ellis 2007, tightness 100). Gaps may range from half to twice the period, so it follows tempo drift.
 
-Accuracy against the game's hand-authored beat maps (share of detected beats within ±70 ms of a real one):
+Beat accuracy against the game's hand-authored grids (share of detected beats within ±70 ms of a grid point):
 
 | Song | Detected | Reference | Within ±70 ms |
 |---|---|---|---|
-| Vivaldi, Winter (with `bpm_hint` 150) | 161.5 BPM, 516 beats | 161.5 BPM, 512 beats | 91 % |
+| Vivaldi, Winter (with `bpm_hint` 150) | 161.5 BPM, 516 beats | 161.5 BPM, 512 | 91 % |
 | Vivaldi, Winter (no hint) | 80.7 BPM (half-time) | | 92 % |
 | Dvořák, New World (strong rubato) | 136 BPM | 140.7 BPM | 65 % |
 
-`beat_check.ogg` (music + clicks) lets you check the result by ear, and `beats_file` replaces detection entirely.
+## 6. Chart generation (`kit/chart.py`)
 
-## 6. Tests performed
+**Per-beat features**:
+- onset strength on the beat and half-way to the next;
+- level of each band;
+- loudness relative to the loudest beat.
+
+**Meter and downbeat**:
+- For 4/4 and 3/4 and every phase, the score is the mean "accent" on bar starts minus the mean elsewhere. The accent is the onset strength plus a third of the bass band's rise in dB.
+- 3/4 is chosen only when its score is more than 1.5× the 4/4 score.
+- `meter` and `downbeat` in the json override detection.
+
+The ground truth is the pattern each base-game Expert chart uses: `Down→Right` = 3/4, `Down→Left` = 4/4.
+
+| Song | Base chart | Detected |
+|---|---|---|
+| Saint-Saëns, Danse Macabre | 3/4 | 3/4 ✓ (score ratio 2.45) |
+| Tchaikovsky, Swan Lake | 4/4 | 4/4 ✓ |
+| Vivaldi, Winter | 4/4 | 4/4 ✓ |
+| Mozart, Figaro | 4/4 | 4/4 ✓ |
+| Mussorgsky, Night on Bald Mountain 1 | 4/4 | 4/4 ✓ |
+| Verdi, Dies Irae | 4/4 | 4/4 ✓ |
+| Beethoven, 5th Part 1 | 4/4 | 4/4 ✓ |
+| Ellington, Caravan (swing) | 4/4 | 4/4 ✓ (ratio 1.25; this set the 1.5 threshold) |
+| Orff, O Fortuna | 3/4 | 4/4 ✗ (beat level differs) |
+| Prokofiev, Dance of the Knights | mixed (17 vs 20) | 4/4 |
+
+**Gestures**. A bar can be charted at four levels:
+
+| Level | Gestures |
+|---|---|
+| 0 | one per bar, alternating Down/Up |
+| 1 | half bars: Down on 1, Up on 3 |
+| 2 | every beat: Down–Left–Right–Up (4/4) or Down–Right–Up (3/4) |
+| 3 | every grid step, a quick Down/Up (only with the half-beat grid) |
+
+Each difficulty has a level range and a target rate:
+
+| | Easy | Medium | Hard | Expert |
+|---|---|---|---|---|
+| Levels | 0–1 | 1–2 | 2–3 | 2–3 |
+| Target gestures/min | 36 | 58 | 85 | 125 |
+
+How bars get their level:
+- Every active bar starts at the lowest level.
+- Two-bar phrases are raised in order of intensity (onset strength plus loudness) until the target is reached. Level 3 is ranked by off-beat onsets, i.e. where the music actually moves in subdivisions.
+- Beats more than 35 dB below the peak are rests.
+
+**Accents**:
+- The strongest beats are chosen: onset + loudness, plus 0.6 for beat 1 and 0.3 for beat 3.
+- Two accents are never adjacent.
+- The share follows the base game: Easy 36 % two-hand + 8 % one-hand … Expert 14 % + 18 %.
+- The loudest get two hands: `(Down,Down)`, `(Up,Up)`, or `(DownLeft,DownRight)` on Left/Right. The rest get `(X,X,X)`.
+- Expert marks up to 10 % of plain gestures `Low` in the quietest passages (≤ −12 dB).
+
+**Dynamics**: candidates over 2–8 beats.
+
+| Type | Condition |
+|---|---|
+| Crescendo / Decrescendo | ≥ 6 dB change, ending at the span's extreme |
+| Sustain | a strong onset (≥ 60th percentile) followed by calm beats (≤ 30th percentile), level steady within 4 dB and above −20 dB |
+| Contain | quietest quarter, but not silent |
+
+Chosen per type by strength, without overlaps, up to a per-minute cap for each difficulty. Every chart ends with
+`Sustain` over the last two beats and a one-step `Cut`. Each dynamics entry uses the anchor and musicians the template
+uses most for that type.
+
+**Cues**:
+- At every bar and half-bar start, compare each band with the previous four beats (rise), and with its median level (prominence, half weight).
+- The band with the best score picks a section of that register from the template's own cue names, rotating through them, most used first:
+
+| Band | Sections |
+|---|---|
+| Low | DoubleBass, Cello, Tuba, Timpani, BassDrum, Bassoon… |
+| Low-mid | Viola, Trombone, FrenchHorn, Clarinette, Strings, Brass, Choir… |
+| High-mid | Violin2, Violins, Oboe, Trumpet, Woodwinds… |
+| Treble | Violin1, Flute, Picolo, Cymbals, Triangle… |
+
+- Unknown names count as low-mid.
+- When three or more bands rise at a loud moment: `Tutti` / `Choir_Tutti`.
+- Downbeats get a +2 bonus. Cues stay ≥ 2 beats and 1.5 s apart, capped per minute per difficulty.
+
+**Other**:
+- **Anchor:** one `ScoreInstruments` entry at the centre (`Score_400_90`).
+- **Flat-screen:** the second half of each 8-bar phrase gets a camera span, cycling through the template's camera anchors.
+
+Result for "From the Heavens (Orchestral Version)" (76 BPM, 4/4, 4:36):
+
+| | Gestures/min | Two-hand | One-hand accents | Soft | Cues | Dynamics |
+|---|---|---|---|---|---|---|
+| Easy | 36 | 58 | 13 | 0 | 45 | 7 Crescendo + ending |
+| Medium | 58 | 79 | 26 | 0 | 59 | + 1 Decrescendo |
+| Hard | 86 | 70 | 69 | 0 | 90 | 7 Cresc, 6 Sustain, 4 Decresc, 2 Contain + ending |
+| Expert | 126 | 80 | 102 | 23 | 108 | same as Hard |
+
+## 7. Code review findings fixed
+
+| Problem | Effect | Fix |
+|---|---|---|
+| `verify` assumed every chart has `ScoreCues` etc. | Templates whose charts lack an array (e.g. Mendelssohn Part 2 Expert) failed every build | Arrays are optional |
+| Renaming replaced the template name in *any* name | An external asset whose path contains the template name would have been redirected to a missing package | Only the template's own paths are renamed |
+| `fname` split `X_01` into `X` #2 | Wrong name for leading-zero suffixes (FName keeps them whole) | Same rule as FName |
+| Missing optional texts kept the template's string-table entries | e.g. Dvořák's description shown for your song | Missing texts become empty |
+| Chart patterns were copied (tiled) from the template | Gestures, cues and crescendos unrelated to the music | Generated from the music (section 6) |
+| Musicians animated only for the template's length | Musicians froze when the song was longer | Curves are time-warped (section 3) |
+| No loudness matching | Custom songs louder or quieter than base songs | Matched to the template (EBU R128) |
+| Analysis kept cumulative sums as Python float lists | ~100 MB per band for a 5-minute song | `array('d')` |
+| Preview start beyond the song's end | ffmpeg wrote no audio, then a crash | Clamped; default is one third in |
+| Short songs / few beats | Crashes in timeline code | Clear error (≥ 30 s, ≥ 16 beats) |
+| Pak was written in place, and an open file handle blocked replacing it on Windows | A failed build could leave no pak; a running game gave a cryptic error | Written to `.tmp`, verified, then swapped; reader closed; clear "close Maestro" message |
+| One bad song aborted the whole build | | Broken songs are skipped and listed |
+
+## 8. Tests performed
 
 - `kit/uasset.py`: load + save of 241 cooked packages (two complete songs, previews, all string tables). All byte-identical, and every export's property list parses.
-- `kit/pak.py`: writes paks that read back identically, with index, path-hash index and directory index SHA-1s
-  and all path hashes valid under the same checks that pass on the official pak.
-- `kit/verify.py`: runs after each build. As a negative test, verifying against an empty base pak reports all 72 base-game references as missing.
+- Chart item encoders: all 731 chart arrays of the 80 base charts (VR + flat) decoded and re-encoded with the builder's encoders → **byte-identical**.
+- `kit/verify.py` rules: no false positives on any base chart (two base camera spans have begin = end, so equal is allowed).
+  Negative test: verifying against an empty base pak reports every base-game reference missing.
+- `kit/pak.py`: written paks read back identically. The index, path-hash index and directory index SHA-1s and all path
+  hashes are valid under the same checks that pass on the official pak.
+- End-to-end:
+  - **From the Heavens:** the FLAC with `song.json` builds.
+  - **Drop-in:** an MP3 with a Japanese title tag, passed on the command line like a file dropped on `build.bat`, got id `Nightsong`, was detected as 3/4 (Danse Macabre excerpt) and charted Down–Right–Up.
+  - **No tags:** an untagged OGG got `WinterTest` from its file name.
+  - **Result:** all three went into one verified pak. A rebuild without changes took 1.4 s (cache).
+- Musician warp: the template's music start (4.1 s) maps onto the new first beat (6.3 s), and the last keys land at the new song's end. Values unchanged.
 - **Not yet tested in the running game.**
 
-## 7. Open questions
+## 9. Open questions
 
 - Does the game mount paks from `Paks/~mods/`? (Fallback: put the pak directly in `Paks/`.)
 - What is `HashSignature`, and does the game check it?
 - What does the game do with a `None` leaderboard or achievement tag at the end of a song?
-- What do the `Tokens` / `TokenType` values in `ScoreBeats` mean exactly? Knowing that would allow generating
-  gestures from the music instead of tiling the template's.
+- Are generated gesture densities comfortable in practice? The targets match base-game medians, but only playing can tell.
 - Custom covers would need cooked `Texture2D` assets (not implemented; the template's cover is reused).
 
-## 8. Using the library
+## 10. Using the library
 
 ```python
 from kit.pak import PakReader

@@ -1,115 +1,146 @@
-"""Builds one custom song by cloning a base-game song (the template) and swapping audio, chart and texts."""
-import copy, hashlib, json, math, re, statistics, struct
+"""Builds one custom song: clone a base-game song (the template), then swap in the audio, a chart generated from
+the music, musician animations warped onto the new beats, and the song's texts."""
+import bisect, hashlib, json, math, os, re, statistics, struct, unicodedata, zipfile
+from collections import Counter
 from pathlib import Path
 
-from . import audio
-from .uasset import Package, Reader, export_props, fstr, get, read_struct_array, set_export_props, write_struct_array
+from . import audio, chart
+from .uasset import (Package, Reader, export_props, fname, fstr, get, prop, read_props, read_struct_array,
+                     set_export_props, write_props, write_struct_array)
 
 DEFAULT_TEMPLATE = 'Dvorak_FromTheNewWorld'
 TRACK_LIST = 'Maestro/Content/LEVEL/Teatro/DA_Tracks'
-COUNT_IN = 8  # every base-game score starts with 8 count-in beats (NumInitialBeatsToSkip)
+UNKNOWN_COMPOSER = '/Game/UI/Book/Textures/TRACK_LORE/COMPOSER/T_Unknown_Wellerman.T_Unknown_Wellerman'
+COUNT_IN = chart.COUNT_IN
+AUDIO_EXT = {'.flac', '.mp3', '.ogg', '.wav', '.m4a', '.opus', '.aac', '.wma', '.aif', '.aiff'}
+KIT_HASH = hashlib.sha1(b''.join(p.read_bytes() for p in sorted(Path(__file__).parent.glob('*.py')))).hexdigest()
+STRUCTS = {'ScoreBeats': 'ScoreBeat', 'ScoreCues': 'ScoreCue', 'ScoreDynamics': 'ScoreDynamics',
+           'ScoreInstruments': 'ScoreInstrument', 'CameraAnchorOverrides': 'CameraAnchorOverride'}
 
 
-def load_song(folder):
-    folder = Path(folder)
-    song = json.loads((folder / 'song.json').read_text(encoding='utf-8'))
-    if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*[A-Za-z]', song.get('id', '')):
-        raise SystemExit(f'{folder}: "id" must be letters/digits/underscores, start and end with a letter')
-    for k in ('title', 'composer', 'audio'):
-        if not song.get(k): raise SystemExit(f'{folder}: song.json needs "{k}"')
-    song['audio'] = (folder / song['audio']).resolve()
-    if not song['audio'].exists(): raise SystemExit(f'{folder}: audio file not found: {song["audio"]}')
-    song['folder'] = folder
+# ---------------- song settings ----------------
+
+def valid_id(sid):
+    # FName would split a trailing "_<number>" off, so ids must not end like that.
+    return bool(re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,47}', sid)) and not re.search(r'_\d+$', sid)
+
+
+def make_id(*texts):
+    """CamelCase ASCII id from the first text that has letters or digits."""
+    for t in texts:
+        words = re.findall(r'[A-Za-z0-9]+', unicodedata.normalize('NFKD', t).encode('ascii', 'ignore').decode())
+        sid = ''.join(w[:1].upper() + w[1:] for w in words)[:40]
+        if sid: return sid if sid[0].isalpha() else 'Song' + sid
+    return 'Song' + hashlib.sha1(texts[-1].encode()).hexdigest()[:8]
+
+
+def make_song(audio_path, cfg, base):
+    """Song settings from song.json / sidecar json, falling back to the audio file's tags."""
+    audio_path = Path(audio_path).resolve()
+    if not audio_path.exists(): raise SystemExit(f'audio file not found: {audio_path}')
+    tg = audio.tags(audio_path)
+    title = cfg.get('title') or tg.get('title') or audio_path.stem
+    song = dict(cfg)
+    song.update(
+        audio=audio_path, base=Path(base), duration=tg['duration'], title=title,
+        composer=cfg.get('composer') or tg.get('composer') or tg.get('artist') or tg.get('album_artist') or 'Unknown',
+        year=str(cfg.get('year') or (tg.get('date') or tg.get('year') or '')[:4]),
+        description=cfg.get('description') or (f'From "{tg["album"]}".' if tg.get('album') else ''),
+        composer_description=cfg.get('composer_description', ''),
+        id=cfg.get('id') or make_id(title, audio_path.stem))
+    if not valid_id(song['id']):
+        raise SystemExit(f'{audio_path.name}: id "{song["id"]}" must be letters/digits/underscores, start with a letter, '
+                         f'be at most 48 characters and not end in _<number>')
+    if song['duration'] < 30: raise SystemExit(f'{audio_path.name}: too short ({song["duration"]:.0f} s, need 30 s)')
     return song
 
 
 # ---------------- timeline ----------------
 
-def plan_timeline(song, build):
-    """Beat times for the game (count-in + music + tail), the audio pad, cut beat and applause time."""
+def plan_timeline(song, analysis, build):
+    """Beat times (original audio time), grid resolution, count-in spacing and the silence to prepend."""
+    (build / 'beats_detected.txt').write_text(''.join(f'{b:.3f}\n' for b in analysis['beats']))
+    beats = analysis['beats']
     if song.get('beats_file'):
-        beats = [float(x) for x in (song['folder'] / song['beats_file']).read_text().split()]
-    else:
-        beats, bpm = audio.detect_beats(song['audio'], song.get('bpm_hint'))
-        print(f'  detected {len(beats)} beats, ~{bpm:.0f} BPM')
-    (build / 'beats_detected.txt').write_text('\n'.join(f'{b:.3f}' for b in beats) + '\n')
-    gaps = [beats[i + 1] - beats[i] for i in range(len(beats) - 1)]
-    period = statistics.median(gaps)
+        beats = sorted(float(x) for x in (song['base'] / song['beats_file']).read_text().split())
+    if len(beats) < 16: raise SystemExit(f'{song["audio"].name}: only {len(beats)} beats found')
+    period = statistics.median(b - a for a, b in zip(beats, beats[1:]))
+    g = 2 if period >= 0.45 else 1  # half-beat grid up to 133 BPM so Expert can subdivide busy bars (base: >= 0.28 s apart)
     count_in = period if period >= 0.45 else 2 * period  # base-game count-ins are 0.5-0.8 s apart
-    pad = max(0.0, COUNT_IN * count_in - beats[0])
-    music = [b + pad for b in beats]
-    return dict(pad=pad, music=music, count_in=count_in, period=period)
+    return dict(beats=list(beats), period=period, g=g, count_in=count_in, pad=max(0.0, COUNT_IN * count_in - beats[0]))
 
 
 def finish_timeline(t, times, energy):
-    """Pick the cut beat from where the sound actually ends, and extend beats past it like the base game."""
+    """Cut beat = where the sound ends; game grid = count-in + beats (+ half beats) + tail."""
     total = [l + r for l, r in zip(*energy)]
     peak = max(total)
-    end = max((times[i] for i, e in enumerate(total) if e > peak * 1e-4), default=times[-1])  # -40 dB
-    music, period = t['music'], statistics.median([t['music'][i + 1] - t['music'][i] for i in range(-9, -1)])
-    while music[-1] < end - 0.5 * period:
-        music.append(music[-1] + period)
-    cut = next(i for i, b in enumerate(music) if b >= end - 0.5 * period)
-    music = music[:cut + 1]
-    tail = [music[-1] + period * (k + 1) for k in range(16)]
-    count_in = [music[0] - t['count_in'] * (COUNT_IN - k) for k in range(COUNT_IN)]
-    t.update(beats=count_in + music + tail, cut=COUNT_IN + cut, applause=end + 0.3, sound_end=end)
+    end = max((times[i] for i, e in enumerate(total) if e > peak * 1e-4), default=times[-1]) - t['pad']  # -40 dB
+    beats = t['beats']
+    p_end = statistics.median(b - a for a, b in zip(beats[-9:], beats[-8:]))
+    while beats[-1] < end - 0.5 * p_end:
+        beats.append(beats[-1] + p_end)
+    cut = next(j for j, b in enumerate(beats) if b >= end - 0.5 * p_end)
+    beats = beats[:cut + 1] + [beats[cut] + p_end * (k + 1) for k in range(16 // t['g'])]
+    grid = [beats[0] + t['pad'] - t['count_in'] * (COUNT_IN - k) for k in range(COUNT_IN)]
+    for a, b in zip(beats, beats[1:] + [beats[-1] + p_end]):
+        grid.append(a + t['pad'])
+        if t['g'] == 2: grid.append((a + b) / 2 + t['pad'])
+    t.update(beats=beats, cut=cut, grid=grid, applause=end + t['pad'] + 0.3, sound_end=end)
 
 
-# ---------------- chart remapping ----------------
+# ---------------- template ----------------
 
-def _int(item, name):
-    return struct.unpack('<i', get(item, name).value)[0]
-
-
-def _set_int(item, name, v):
-    get(item, name).value = struct.pack('<i', v)
+def _items(pkg, props, name):
+    p = get(props, name)
+    return read_struct_array(pkg, p.value)[1] if p else []
 
 
-CHART_ARRAYS = {'ScoreBeats': ('BeatIndex',), 'ScoreCues': ('BeatIndex',),
-                'ScoreInstruments': ('BeatIndexBegin',), 'ScoreDynamics': ('BeatIndexBegin', 'BeatIndexEnd')}
+def _int(it, n): return struct.unpack('<i', get(it, n).value)[0]
+def _name(pkg, it, n): return pkg.name(*struct.unpack('<ii', get(it, n).value))
 
 
-def remap_chart(pkg, props, t):
-    """Tile the template's gesture/cue/dynamics patterns over the new song and move its ending onto the new cut beat."""
-    arrays = {k: read_struct_array(pkg, get(props, k).value) for k in CHART_ARRAYS if get(props, k)}
-    dyn = arrays.get('ScoreDynamics', (None, []))[1]
-    cuts = [_int(d, 'BeatIndexBegin') for d in dyn if pkg.name(*struct.unpack('<ii', get(d, 'DynamicsType').value)).endswith('::Cut')]
-    old_cut = max(cuts) if cuts else max(_int(i, 'BeatIndex') for i in arrays['ScoreBeats'][1])
-    new_cut, n_beats = t['cut'], len(t['beats'])
-    old_end, new_end = old_cut - 8, new_cut - 8  # last two bars belong to the ending
-    period = max(4, (old_end - COUNT_IN) // 4 * 4)
+def _names(pkg, it, n):
+    v = get(it, n).value
+    return tuple(pkg.name(*struct.unpack_from('<ii', v, 4 + 8 * i)) for i in range(struct.unpack_from('<i', v)[0]))
 
-    def targets(first, last):
-        if first >= old_end: return [new_cut - old_cut]
-        if first < COUNT_IN: return [0]
-        shifts, k = [], 0
-        while last + k * period < new_end:
-            shifts.append(k * period); k += 1
-        return shifts
 
-    for name, (info, items) in arrays.items():
-        fields = CHART_ARRAYS[name]
-        out = []
-        for it in items:
-            idx = [_int(it, f) for f in fields]
-            for shift in targets(idx[0], idx[-1]):
-                if idx[-1] + shift >= n_beats or idx[0] + shift < 0: continue
-                c = copy.deepcopy(it)
-                for f, v in zip(fields, idx): _set_int(c, f, v + shift)
-                out.append(c)
-        out.sort(key=lambda it: _int(it, fields[0]))
-        get(props, name).value = write_struct_array(pkg, info, out)
-
-    b = t['beats']
-    get(props, 'Beats').value = struct.pack('<i', len(b)) + struct.pack(f'<{len(b)}f', *b)
-    get(props, 'ApplauseTime').value = struct.pack('<f', t['applause'])
+def template_info(pkgs):
+    """What the generator needs from the template: section names, anchors, dynamics musicians, camera, beat grid."""
+    info = dict(cue_names=Counter(), anchors=Counter(), camera=set(), grids={}, main_wave=None)
+    protos = {}
+    for path, pkg in pkgs.items():
+        for i in range(len(pkg.exports)):
+            cls = pkg.export_class(i)
+            if cls == 'SoundWave' and '/ScoreSoundAsset/' in path and '/FailMode' not in path:
+                info['main_wave'] = (pkg, i)
+            if cls != 'ScoreAsset': continue
+            props, _ = export_props(pkg, i)
+            for it in _items(pkg, props, 'ScoreCues'): info['cue_names'][_name(pkg, it, 'Instrument')] += 1
+            for it in _items(pkg, props, 'ScoreInstruments'): info['anchors'][_name(pkg, it, 'Instrument')] += 1
+            for it in _items(pkg, props, 'CameraAnchorOverrides'): info['camera'].add(_int(it, 'AnchorIndex'))
+            cuts = []
+            for it in _items(pkg, props, 'ScoreDynamics'):
+                typ = _name(pkg, it, 'DynamicsType').split('::')[-1]
+                protos.setdefault(typ, Counter())[(_name(pkg, it, 'Instrument'), _names(pkg, it, 'MusicianIds'))] += 1
+                if typ == 'Cut': cuts.append(_int(it, 'BeatIndexBegin'))
+            v = get(props, 'Beats').value
+            grid = struct.unpack_from('<%df' % struct.unpack_from('<i', v)[0], v, 4)
+            info['grids'][path] = (list(grid), max(cuts) if cuts else len(grid) - 1)
+    expert = [p for p in info['grids'] if p.endswith('_Expert') and '/FlatScreen/' not in p]
+    info['grid'], info['cut'] = info['grids'][(expert or sorted(info['grids']))[0]]
+    everything = sum(protos.values(), Counter())  # for dynamics types the template never uses
+    info['dyn'] = {t: (protos.get(t) or everything).most_common(1)[0][0]
+                   for t in ('Crescendo', 'Decrescendo', 'Sustain', 'Contain', 'Cut')} if everything else {}
+    info['anchor'] = 'Score_400_90' if 'Score_400_90' in info['anchors'] else \
+        (info['anchors'].most_common(1) or [('Score_400_90', 0)])[0][0]
+    info['camera'] = sorted(info['camera'])
+    return info
 
 
 # ---------------- per-asset edits ----------------
 
 def invariant_text(s):
-    """FText with no string-table/localisation history (HistoryType None, culture invariant)."""
+    """FText without string-table/localisation history (HistoryType None, culture invariant)."""
     return struct.pack('<IbI', 2, -1, 1) + fstr(s)
 
 
@@ -123,6 +154,12 @@ def set_int(props, name, v):
     if p: p.value = struct.pack('<i', v)
 
 
+def wave_ogg(pkg, i):
+    d = pkg.exports[i]['data']
+    j = d.find(b'OggS')
+    return d[j:j + struct.unpack_from('<i', d, j - 16)[0]]
+
+
 def replace_sound(pkg, i, ogg, samples, channels):
     props, tail = export_props(pkg, i)
     r = Reader(tail)
@@ -131,19 +168,16 @@ def replace_sound(pkg, i, ogg, samples, channels):
     head = tail[:r.p]
     flags = r.u32()
     assert flags & 0x40, 'expected inline audio payload'
-    duration = samples / 48000
-    set_float(props, 'Duration', duration)
+    set_float(props, 'Duration', samples / 48000)
     set_float(props, 'TotalSamples', float(samples))
     set_int(props, 'NumChannels', channels)
     set_int(props, 'SampleRate', 48000)
     guid = hashlib.md5(ogg).digest()  # fresh CompressedDataGuid so no cached decode of the template is reused
-    new_tail = head + struct.pack('<IiiQ', flags, len(ogg), len(ogg), 0) + ogg + guid
-    set_export_props(pkg, i, props, new_tail)
-    return duration
+    set_export_props(pkg, i, props, head + struct.pack('<IiiQ', flags, len(ogg), len(ogg), 0) + ogg + guid)
 
 
 def fix_bulk_offsets(pkg):
-    """Inline audio payloads store their absolute file offset; patch it after layout is known."""
+    """Inline audio payloads store their absolute file offset; patch it once the layout is known."""
     for e in pkg.exports:
         i = e['data'].find(b'OggS')
         if i > 20 and struct.unpack_from('<I', e['data'], i - 20)[0] & 0x40:
@@ -162,70 +196,167 @@ def replace_loudness(pkg, i, times, energy, duration):
     channels = {0: energy[0], 1: energy[1], -1: [a + b for a, b in zip(*energy)]}
     scale = old_max / (max(channels[-1]) or 1.0)  # keep the game's energy scale
     db = lambda e: 10 * math.log10(e) if e > 0 else float('-inf')
-    out = struct.pack('<ifi', 0, duration, flag) + struct.pack('<i', 3)
-    intervals = b''
+    out, intervals = struct.pack('<ifi', 0, duration, flag) + struct.pack('<i', 3), b''
     for key in (-1, 0, 1):
         es = [e * scale for e in channels[key]]
-        out += struct.pack('<ii', key, len(es)) + b''.join(struct.pack('<iff', key, t, e) + struct.pack('<f', db(e)) for t, e in zip(times, es))
+        out += struct.pack('<ii', key, len(es)) + b''.join(struct.pack('<ifff', key, t, e, db(e)) for t, e in zip(times, es))
         intervals += struct.pack('<iff', key, min(map(db, es)), max(map(db, es)))
-    out += struct.pack('<i', 3) + intervals
     set_float(props, 'DurationInSeconds', duration)
-    set_export_props(pkg, i, props, out)
+    set_export_props(pkg, i, props, out + struct.pack('<i', 3) + intervals)
 
 
 def edit_texts(props, song, mapping):
-    for prop, key in mapping.items():
-        p = get(props, prop)
-        if p and song.get(key) is not None: p.value = invariant_text(str(song[key]))
+    for p_name, key in mapping.items():
+        p = get(props, p_name)
+        if p: p.value = invariant_text(str(song.get(key) or ''))
+
+
+def make_warp(old, old_cut, new, new_cut):
+    """Template time -> new time: the template's beat grid mapped proportionally onto the new one."""
+    def frac(grid, t):
+        i = min(max(bisect.bisect_right(grid, t) - 1, 0), len(grid) - 2)
+        return i + (t - grid[i]) / max(1e-6, grid[i + 1] - grid[i])
+
+    def at(grid, x):
+        i = min(max(int(math.floor(x)), 0), len(grid) - 2)
+        return grid[i] + (x - i) * (grid[i + 1] - grid[i])
+
+    scale = (new_cut - COUNT_IN) / max(1, old_cut - COUNT_IN)
+    return lambda t: at(new, min(frac(old, t), COUNT_IN) + max(0.0, frac(old, t) - COUNT_IN) * scale)
+
+
+def warp_curve(pkg, i, warp):
+    """Move every key of a musician animation curve so the musicians play along with the new beats."""
+    props, tail = export_props(pkg, i)
+    fc = get(props, 'FloatCurve')
+    if not fc: return
+    sub, end = read_props(pkg, fc.value)
+    keys = get(sub, 'Keys')
+    if not keys: return
+    v = bytearray(keys.value)
+    n = struct.unpack_from('<i', v)[0]
+    start = len(v) - 27 * n  # RichCurveKey: 3 bytes modes + time, value, 2 x (tangent, weight)
+    if n == 0 or start != 53: return
+    for k in range(n):
+        o = start + 27 * k + 3
+        t, val, at, atw, lt, ltw = struct.unpack_from('<6f', v, o)
+        s = (warp(t + 0.01) - warp(t - 0.01)) / 0.02 or 1.0
+        struct.pack_into('<6f', v, o, warp(t), val, at / s, atw, lt / s, ltw)
+    keys.value = bytes(v)
+    fc.value = write_props(pkg, sub) + fc.value[end:]
+    set_export_props(pkg, i, props, tail)
+
+
+def write_chart(pkg, i, ch, t, info, flat):
+    props, tail = export_props(pkg, i)
+    I = lambda n, v: prop(n, 'IntProperty', struct.pack('<i', v))
+    N = lambda n, v: prop(n, 'NameProperty', fname(pkg, v))
+
+    def dynamic(typ, b, e):
+        anchor, musicians = info['dyn'][typ]
+        return [prop('DynamicsType', 'EnumProperty', fname(pkg, 'EDynamicsType::' + typ), 'EDynamicsType'),
+                N('Instrument', anchor),
+                prop('MusicianIds', 'ArrayProperty',
+                     struct.pack('<i', len(musicians)) + b''.join(fname(pkg, x) for x in musicians), 'NameProperty'),
+                I('BeatIndexBegin', b), I('BeatIndexEnd', e)]
+
+    arrays = {
+        'ScoreBeats': [[I('BeatIndex', b), prop('Tokens', 'ArrayProperty', struct.pack('<i', len(s)) + bytes(s), 'ByteProperty'),
+                        prop('TokenType', 'ByteProperty', bytes([k]), 'None')] for b, s, k in ch['tokens']],
+        'ScoreDynamics': [dynamic(*d) for d in ch['dynamics'] if d[0] in info['dyn']],
+        'ScoreInstruments': [[I('BeatIndexBegin', b), N('Instrument', a)] for b, a in ch['anchors']],
+        'ScoreCues': [[I('BeatIndex', b), N('Instrument', n)] for b, n in ch['cues']],
+    }
+    if flat:
+        arrays['CameraAnchorOverrides'] = [[I('AnchorIndex', a), I('BeatIndexBegin', b), I('BeatIndexEnd', e)]
+                                           for a, b, e in ch['camera']]
+    for name, items in arrays.items():
+        value = write_struct_array(pkg, (name, STRUCTS[name], bytes(16)), items)
+        p = get(props, name)
+        if p: p.value = value
+        else: props.append(prop(name, 'ArrayProperty', value, 'StructProperty'))
+    grid = t['grid']
+    get(props, 'Beats').value = struct.pack('<i', len(grid)) + struct.pack(f'<{len(grid)}f', *grid)
+    set_float(props, 'ApplauseTime', t['applause'])
+    set_export_props(pkg, i, props, tail)
 
 
 # ---------------- build ----------------
 
+def cache_key(reader, song):
+    a = song['audio'].stat()
+    beats = song['base'] / song['beats_file'] if song.get('beats_file') else None
+    parts = [KIT_HASH, {k: str(v) for k, v in song.items()}, a.st_size, a.st_mtime_ns,
+             beats.read_text() if beats and beats.exists() else '', os.fstat(reader.f.fileno()).st_size]
+    return hashlib.sha1(json.dumps(parts, sort_keys=True).encode()).hexdigest()
+
+
 def build_song(reader, song, build):
-    T, sid = song.get('template', DEFAULT_TEMPLATE), song['id']
+    """Returns {pak path: bytes} for one song. Results are cached in build/ until the song or the kit changes."""
     build.mkdir(parents=True, exist_ok=True)
-    src_prefix = f'Maestro/Content/Scores/{T}/'
-    preview = f'Maestro/Content/Scores/AllTracks_Preview/PREVIEW_{T}.'
-    paths = sorted(k for k in reader.files if k.startswith(src_prefix) or k.startswith(preview))
-    if not any(k.endswith(f'DA_Track_{T}.uasset') for k in paths):
+    T, sid = song.get('template') or DEFAULT_TEMPLATE, song['id']
+    key, cache = cache_key(reader, song), build / 'assets.zip'
+    if cache.exists() and (build / 'cache_key.txt').exists() and (build / 'cache_key.txt').read_text() == key:
+        print(f'[{sid}] unchanged, using cached build')
+        with zipfile.ZipFile(cache) as z:
+            return {n: z.read(n) for n in z.namelist()}
+
+    paths = sorted(k for k in reader.files if k.startswith(f'Maestro/Content/Scores/{T}/')
+                   or k.startswith(f'Maestro/Content/Scores/AllTracks_Preview/PREVIEW_{T}.'))
+    if not any(k.endswith(f'/DA_Track_{T}.uasset') for k in paths):
         raise SystemExit(f'template "{T}" not found in the game files (run "templates" to list them)')
+    pkgs = {k[:-7]: Package(reader.read(k), reader.read(k[:-7] + '.uexp')) for k in paths if k.endswith('.uasset')}
+    info = template_info(pkgs)
 
     def rename(s):
-        s = s.replace(T, sid)
-        s = s.replace(f'/Game/Scores/AllTracks_Preview/PREVIEW_{sid}', f'/Game/Mods/{sid}/PREVIEW_{sid}')
-        s = s.replace(f'/Game/Scores/{sid}/', f'/Game/Mods/{sid}/')
-        if s.startswith(('Achievements.', 'Leaderboard.')) and sid in s:
+        if s.startswith('/Game/'):  # only the template's own assets move; shared assets keep their paths
+            if s.startswith((f'/Game/Scores/{T}/', f'/Game/Scores/AllTracks_Preview/PREVIEW_{T}')):
+                s = s.replace(T, sid).replace(f'/Game/Scores/AllTracks_Preview/', f'/Game/Mods/{sid}/')
+                s = s.replace(f'/Game/Scores/{sid}/', f'/Game/Mods/{sid}/')
+            return s
+        if s.startswith(('Achievements.', 'Leaderboard.')) and T in s:
             return 'None'  # keep custom songs away from Steam achievements/leaderboards
-        return s
+        return s.replace(T, sid)
 
     def rename_rel(path):  # 'Maestro/Content/...' pak path <-> '/Game/...' package path
         return 'Maestro/Content/' + rename('/Game/' + path[len('Maestro/Content/'):])[len('/Game/'):]
 
-    print(f'[{sid}] analysing audio')
-    t = plan_timeline(song, build)
-    print(f'[{sid}] encoding audio (pad {t["pad"]:.2f}s)')
-    main, main_n = audio.encode_ogg(song['audio'], build / 'main.ogg', t['pad'])
-    fail, fail_n = audio.encode_ogg(song['audio'], build / 'fail.ogg', t['pad'], extra_filter='vibrato=f=4:d=0.6')
-    pstart = song.get('preview_start', 60)
-    prev, prev_n = audio.encode_ogg(song['audio'], build / 'preview.ogg', start=pstart, length=12, mono=True,
+    print(f'[{sid}] analysing "{song["audio"].name}"')
+    analysis = audio.analyse(song['audio'], song.get('bpm_hint'))
+    t = plan_timeline(song, analysis, build)
+
+    (build / 'template.ogg').write_bytes(wave_ogg(*info['main_wave']))
+    target, _ = audio.loudness_stats(build / 'template.ogg')
+    have, peak = audio.loudness_stats(song['audio'])
+    gain = 0.0
+    if target is not None and have is not None:  # match the template's loudness without clipping
+        gain = max(-20.0, min(20.0, target - have, -1.0 - peak if peak is not None else 20.0))
+    print(f'[{sid}] encoding audio ({gain:+.1f} dB to match "{T}")')
+    main, main_n = audio.encode_ogg(song['audio'], build / 'main.ogg', t['pad'], gain_db=gain)
+    fail, fail_n = audio.encode_ogg(song['audio'], build / 'fail.ogg', t['pad'], gain_db=gain, extra_filter='vibrato=f=4:d=0.6')
+    pstart = song.get('preview_start')
+    pstart = max(0.0, min(float(song['duration'] / 3 if pstart is None else pstart), song['duration'] - 12))
+    prev, prev_n = audio.encode_ogg(song['audio'], build / 'preview.ogg', start=pstart, length=12, mono=True, gain_db=gain,
                                     extra_filter='afade=t=in:d=0.5,afade=t=out:st=10.5:d=1.5')
-    times, energy, duration = audio.loudness(build / 'main.ogg')
+    times, energy, _ = audio.loudness(build / 'main.ogg')
     finish_timeline(t, times, energy)
-    audio.click_track([b - t['pad'] for b in t['beats'][COUNT_IN:]], duration, build / 'clicks.wav')
+
+    m = chart.Music(analysis, t['beats'])
+    charts, meta = chart.make_charts(m, t['g'], t['cut'], info, song.get('meter'), song.get('downbeat'))
+    print(f'[{sid}] {60 / t["period"]:.0f} BPM, {meta["meter"]}/4, music ends at {t["sound_end"]:.1f} s')
+    for diff, ch in charts.items():
+        print(f'    {diff:<7} {chart.summary(ch)}')
+    audio.click_track(t['beats'][:t['cut'] + 1], meta['downbeats'], song['duration'], build / 'clicks.wav')
     audio.run(['-i', str(song['audio']), '-i', str(build / 'clicks.wav'), '-filter_complex',
                '[0:a]aformat=channel_layouts=mono,aresample=%d[m];[m][1:a]amix=inputs=2:duration=first:normalize=0' % audio.RATE,
                '-c:a', 'libvorbis', '-q:a', '3', str(build / 'beat_check.ogg')])
-    print(f'[{sid}] {len(t["beats"])} beats, music ends {t["sound_end"] - t["pad"]:.1f}s, cut on beat {t["cut"]}')
+    (build / 'clicks.wav').unlink()
+    warp = make_warp(info['grid'], info['cut'], t['grid'], COUNT_IN + t['cut'] * t['g'])
 
     out = {}
-    for path in paths:
-        if not path.endswith('.uasset'):
-            if not path.endswith('.uexp'): out[rename_rel(path)] = reader.read(path)
-            continue
-        base = path[:-7]
-        pkg = Package(reader.read(path), reader.read(base + '.uexp'))
+    for path, pkg in pkgs.items():
         pkg.names = [rename(n) for n in pkg.names]
-        new_pkg = rename('/Game/' + base[len('Maestro/Content/'):])
+        new_pkg = rename('/Game/' + path[len('Maestro/Content/'):])
         pkg.s['guid'] = hashlib.md5(new_pkg.encode()).digest()
         for i in range(len(pkg.exports)):
             cls = pkg.export_class(i)
@@ -233,28 +364,35 @@ def build_song(reader, song, build):
                 if '/PREVIEW_' in new_pkg: replace_sound(pkg, i, prev, prev_n, 1)
                 elif '/FailMode' in new_pkg: replace_sound(pkg, i, fail, fail_n, 2)
                 else: replace_sound(pkg, i, main, main_n, 2)
-                continue
-            if cls == 'LoudnessNRT':
-                replace_loudness(pkg, i, times, energy, main_n / 48000); continue
-            props, tail = export_props(pkg, i)
-            if cls == 'SoundCue':
-                set_float(props, 'Duration', main_n / 48000)
-            elif cls == 'TrackAsset':
-                edit_texts(props, song, {'Name': 'title', 'Composer': 'composer', 'ComposerDescription': 'composer_description',
-                                         'Year': 'year', 'Description': 'description'})
-            elif cls == 'MaestroMapAsset':
-                edit_texts(props, song, {'Name': 'title'})
-                for b in ('bIsReleased', 'bUnlockedByDefault', 'bUnlockedByDefault_Switch'):
-                    if get(props, b): get(props, b).extra = 1
+            elif cls == 'LoudnessNRT':
+                replace_loudness(pkg, i, times, energy, main_n / 48000)
+            elif cls == 'CurveFloat':
+                warp_curve(pkg, i, warp)
             elif cls == 'ScoreAsset':
-                remap_chart(pkg, props, t)
-            else:
-                continue
-            set_export_props(pkg, i, props, tail)
+                write_chart(pkg, i, charts[path.rsplit('_', 1)[1]], t, info, '/FlatScreen/' in path)
+            elif cls in ('SoundCue', 'TrackAsset', 'MaestroMapAsset'):
+                props, tail = export_props(pkg, i)
+                if cls == 'SoundCue':
+                    set_float(props, 'Duration', main_n / 48000)
+                elif cls == 'TrackAsset':
+                    edit_texts(props, song, {'Name': 'title', 'Composer': 'composer', 'ComposerDescription': 'composer_description',
+                                             'Year': 'year', 'Description': 'description'})
+                    if get(props, 'CardImage'):  # the game's "unknown composer" silhouette instead of the template's composer
+                        get(props, 'CardImage').value = fname(pkg, UNKNOWN_COMPOSER) + fstr('')
+                else:
+                    edit_texts(props, song, {'Name': 'title'})
+                    for b in ('bIsReleased', 'bUnlockedByDefault', 'bUnlockedByDefault_Switch'):
+                        if get(props, b): get(props, b).extra = 1
+                set_export_props(pkg, i, props, tail)
         pkg.save()
         fix_bulk_offsets(pkg)
-        ua, ue = pkg.save()
-        out[rename_rel(path)], out[rename_rel(base + '.uexp')] = ua, ue
+        out[rename_rel(path) + '.uasset'], out[rename_rel(path) + '.uexp'] = pkg.save()
+    for k in paths:  # anything that isn't a package (none in the base game, but keep it if present)
+        if not k.endswith(('.uasset', '.uexp')): out[rename_rel(k)] = reader.read(k)
+
+    with zipfile.ZipFile(cache, 'w') as z:
+        for k, v in out.items(): z.writestr(k, v)
+    (build / 'cache_key.txt').write_text(key)
     return out
 
 
@@ -264,10 +402,8 @@ def track_list_override(reader, song_ids):
     props, tail = export_props(pkg, 0)
     p = get(props, 'TrackAssets')
     n = struct.unpack_from('<i', p.value)[0]
-    extra = b''
-    for sid in song_ids:
-        ref = f'/Game/Mods/{sid}/DA_Track_{sid}.DA_Track_{sid}'
-        extra += struct.pack('<ii', pkg.name_index(ref), 0) + fstr('')
+    extra = b''.join(struct.pack('<ii', pkg.name_index(f'/Game/Mods/{s}/DA_Track_{s}.DA_Track_{s}'), 0) + fstr('')
+                     for s in song_ids)
     p.value = struct.pack('<i', n + len(song_ids)) + p.value[4:] + extra
     set_export_props(pkg, 0, props, tail)
     ua, ue = pkg.save()

@@ -1,115 +1,148 @@
 # Maestro Mods: custom songs for Maestro
 
-Adds your own music to the VR conducting game **Maestro** as playable tracks: all four difficulties, VR and
-flat-screen, with a full orchestra on stage.
+Turn any music file into a playable track in the VR conducting game **Maestro**: all four difficulties, VR and
+flat-screen, a full orchestra on stage, and gestures that follow the music.
 
-Each custom song is built by cloning a base-game song (the *template*: its orchestra, musicians and gesture
-patterns) and replacing its audio, its beat map (detected from your audio) and its texts. All custom songs go
-into **one** pak file, so they never conflict with each other.
+**Drop a `.flac` / `.mp3` onto `build.bat` → start the game → the song is in the track list.**
 
-- Pure Python standard library (3.9+), plus **ffmpeg**. No Unreal Engine or modding tools needed.
-- Reads the template from *your* game install, so the repo contains no game files and no music.
-- Every build is verified before it's written (see [TECHNICAL.md](TECHNICAL.md)).
+- Gestures follow the song's beat and meter with real conducting patterns. Accents land on the big hits,
+  crescendos on real swells, and section cues on instrument entrances.
+- Density per difficulty is matched to the base game's own charts.
+- Musicians play in time with your song. Volume is matched to the base game's music.
+- Pure Python standard library (3.9+) plus **ffmpeg**. No Unreal Engine or modding tools needed.
+- The repo contains no game files and no music: everything is built from *your* game install and *your* audio files.
 
-> **Status:** builds and verifies cleanly but has **not been tested in the running game yet**.
-> See [Open questions](TECHNICAL.md#7-open-questions).
+> **Status:** builds and passes all checks, but has **not been played in the game yet**.
+> See [Open questions](TECHNICAL.md#9-open-questions).
 
-## Quick start
+## Setup (once)
 
-1. Install [Python](https://www.python.org/downloads/) and ffmpeg (`winget install Gyan.FFmpeg` or `scoop install ffmpeg`).
-2. Put your audio file into the song folder, e.g. `songs/FFXIV_FromTheHeavens/From the Heavens (Orchestral Version).flac`.
-   Audio is git-ignored and never committed.
-3. Build and install:
+1. Install [Python](https://www.python.org/downloads/) (tick "Add python.exe to PATH") and ffmpeg
+   (`winget install Gyan.FFmpeg` or `scoop install ffmpeg`).
+2. Clone or copy this folder anywhere.
 
-   ```
-   python maestro_mods.py build
-   ```
+## Adding songs
 
-   This finds Maestro through Steam (any library folder), builds every song in `songs/`, verifies the result and writes
-   `...\Maestro\WindowsNoEditor\Maestro\Content\Paks\~mods\MaestroCustomSongs_P.pak`.
-4. Start the game. The songs appear in the track list.
+Either:
 
-**Uninstall:** delete `MaestroCustomSongs_P.pak`. Nothing else in the game is touched.
-If a song doesn't show up, move the pak one folder up, directly into `...\Content\Paks\`.
-**Rebuild after game updates**: the pak carries a copy of the game's track list.
+- **Drag audio files onto `build.bat`.** They're copied into `songs/`, built and installed, or
+- put audio files into `songs/` and **double-click `build.bat`**.
 
-### Commands
+`build.bat` finds Maestro through Steam (any library folder) and installs one file:
+`...\Maestro\WindowsNoEditor\Maestro\Content\Paks\~mods\MaestroCustomSongs_P.pak`.
+Every song in `songs/` goes into that pak. Songs that didn't change are reused from the cache, so rebuilding takes seconds.
+The first build of a song takes about a minute. Close the game before building.
 
-```
-python maestro_mods.py build                 # build songs/* and install into the game
-python maestro_mods.py build --out dist      # write the pak somewhere else instead
-python maestro_mods.py templates             # list base-game songs usable as "template"
-  --game "D:\SteamLibrary\steamapps\common\Maestro"   # if auto-detection fails
-```
+Title, composer, year and album come from the file's tags (falling back to the file name).
+To remove a song, delete it from `songs/` and build again. To uninstall everything, delete `MaestroCustomSongs_P.pak`.
+**Rebuild after game updates**: the pak contains a copy of the game's track list.
 
-## Adding a song
+> If songs don't show up, move the pak one folder up, directly into `...\Content\Paks\`.
 
-Create `songs/<AnyName>/` with your audio file (any format ffmpeg reads) and a `song.json`:
+## Fine-tuning a song (optional)
+
+Put a json file next to the audio with the same name (`songs/My Song.json` for `songs/My Song.flac`), or use a folder
+`songs/<name>/` with the audio and a `song.json`. Every field is optional:
 
 ```json
 {
-  "id": "FFXIV_FromTheHeavens",
   "title": "From the Heavens (Orchestral Version)",
   "composer": "Masayoshi Soken",
   "composer_description": "Japanese composer and sound director of Final Fantasy XIV.",
   "description": "Orchestral arrangement from Growing Light: Final Fantasy XIV Original Soundtrack.",
   "year": "2024",
-  "audio": "From the Heavens (Orchestral Version).flac",
   "template": "Dvorak_FromTheNewWorld",
+  "bpm_hint": 76,
+  "meter": 4,
+  "downbeat": 6.3,
   "preview_start": 60
 }
 ```
 
-| Field | Required | Meaning |
-|---|---|---|
-| `id` | yes | Unique; letters, digits, `_`; starts and ends with a letter. Used for asset paths and save keys. |
-| `title`, `composer` | yes | Shown in the game's book. |
-| `composer_description`, `description`, `year` | no | Shown in the game's book. |
-| `audio` | yes | Audio file, relative to the song folder. |
-| `template` | no | Base-game song to clone (default `Dvorak_FromTheNewWorld`, a full symphony orchestra). Pick one whose orchestra suits your music and that is **at least as long** as your song, or the musicians stop animating early. |
-| `preview_start` | no | Seconds into the song where the 12 s menu preview starts (default 60). |
-| `bpm_hint` | no | Steer the beat detector to the tempo you want to conduct (e.g. `76`, or `152` for double time). |
-| `beats_file` | no | Text file with your own beat times in seconds (one per line, original audio time). Replaces detection. |
+| Field | Meaning |
+|---|---|
+| `title`, `composer`, `composer_description`, `description`, `year` | Text in the game's book. Defaults come from the file's tags. |
+| `id` | Internal name (default: made from the title). Letters/digits/`_`, must start with a letter and must not end in `_<number>`. |
+| `audio` | In a `song.json`: the audio file, if the folder holds more than one. |
+| `template` | Base-game song whose orchestra, stage and musician motions are used (default `Dvorak_FromTheNewWorld`, full symphony orchestra). Run `python maestro_mods.py templates` for the list. Prokofiev *Battle on the Ice* adds a choir; Vivaldi *Winter* is strings and harpsichord. |
+| `bpm_hint` | Tempo you want to conduct, if the detected one is half or double what you expect. |
+| `meter` | `3` for waltz-like music, `4` otherwise. Detected automatically. |
+| `downbeat` | Time in seconds of any "1" of a bar, if the detected bar start is off. |
+| `beats_file` | Text file with your own beat times in seconds (one per line). Replaces beat detection completely. |
+| `preview_start` | Seconds into the song for the 12 s preview in the menu (default: one third in). |
 
-Templates in the base game (as of the current Steam build): Beethoven 5th (Parts 1/2), Duke Ellington *Caravan*,
-Dvořák *New World*, *Whiplash*, Mendelssohn *Hebrides* (1/2), Mussorgsky *Night on Bald Mountain* (1/2),
-Mozart *Figaro*, Orff *O Fortuna* / *Plango Vulnera* (choir), *Sing Sing Sing*, Prokofiev *Battle on the Ice*
-(choir, biggest orchestra) / *Dance of the Knights*, Saint-Saëns *Danse Macabre*, Stravinsky *Rite of Spring*,
-Tchaikovsky *Swan Lake*, Verdi *Dies Irae*, Vivaldi *Winter* (strings + harpsichord), Wagner *Ride of the Valkyries*.
-Run `templates` for the exact names.
+### Checking the beats
 
-## Checking the beat map
-
-Each build writes `songs/<id>/build/` (git-ignored):
+Each build writes `build/<id>/`:
 
 | File | |
 |---|---|
-| `beat_check.ogg` | Your music with a click on every beat (high click every 4th). The clicks are where you conduct. |
-| `beats_detected.txt` | The detected beat times. |
-| `main.ogg`, `fail.ogg`, `preview.ogg` | The encoded audio as it goes into the game. |
+| `beat_check.ogg` | Your music with a click on every beat, and a **higher click on each bar's first beat**. If clicks drift, set `bpm_hint`. If the high click isn't on the "1", set `downbeat`. |
+| `beats_detected.txt` | Detected beat times. Copy it next to the audio, edit it and point `beats_file` at it for full control. |
+| `main.ogg`, `fail.ogg`, `preview.ogg` | The audio exactly as it goes into the game. |
 
-If the clicks drift or the tempo feels wrong: try `bpm_hint` first. For full control, copy `beats_detected.txt`
-next to `song.json`, edit it, and set `"beats_file": "beats_detected.txt"`.
+The build log shows what each difficulty got, e.g.:
+
+```
+[FFXIV_FromTheHeavens] 76 BPM, 4/4, music ends at 272.8 s
+    Easy    36 gestures/min (58 two-hand, 13 accents, 0 soft), 45 cues, 7 Crescendo, 1 Sustain, 1 Cut
+    Expert  126 gestures/min (80 two-hand, 102 accents, 23 soft), 108 cues, 7 Crescendo, 6 Sustain, 4 Decrescendo, 2 Contain, 1 Cut
+```
+
+## How the gameplay is generated
+
+| | Easy | Medium | Hard | Expert |
+|---|---|---|---|---|
+| Gestures per minute (base game median) | ~36 | ~58 | ~85 | ~125 |
+| Pattern | one gesture per bar or half bar, Down/Up | half bars, full pattern in intense passages | full pattern on every beat | full pattern, quick Down/Up subdivisions in busy passages |
+| Two-hand gestures | 36 % | 30 % | 18 % | 14 % |
+| Soft gestures (quiet passages) | – | – | – | 10 % |
+| Dynamics | crescendos | + decrescendos | + sustains, quiet "contain" passages | more of everything |
+| Section cues per minute | 10 | 13 | 20 | 24 |
+
+- **Pattern**: the classical conducting figures, Down–Left–Right–Up in 4/4 and Down–Right–Up in 3/4. The beat,
+  bar start and meter are detected from the audio.
+- **Accents** go on the strongest hits, preferring the "1" of the bar. Two hands go on the loudest.
+- **Crescendo / decrescendo** go where the music really gets ≥ 6 dB louder or softer within a few beats.
+  **Sustain** goes on held chords, **Contain** on the quietest passages, and the final **cut-off** where the sound ends.
+- **Cues** point at the section whose register enters or stands out: low → cellos, basses, timpani, bassoons;
+  high → flutes, violins, cymbals; loud entrances across the board → *Tutti*.
+  Only sections that exist in the template's orchestra are used.
+- **Flat-screen** mode gets the same chart plus camera changes every few bars.
+
+Details and the statistics behind these numbers are in [TECHNICAL.md](TECHNICAL.md).
 
 ## Limitations
 
-- Gesture prompts, section cues and crescendo prompts are copied from the template, not derived from your music.
-  The tempo you conduct does follow your song.
-- Album cover, composer portrait and musician animations are the template's.
-- Custom songs don't post to Steam leaderboards and don't award the template's five-star achievement (on purpose).
+- Cues are chosen by frequency range, not by recognising instruments, so a cue may point at the horns when the cellos play.
+- The album cover is the template's; the composer portrait is the game's "unknown composer" silhouette
+  (custom images are planned, see [TODO.md](TODO.md)). Musicians use the template's motions, re-timed to your song.
+- Custom songs don't post to Steam leaderboards and don't award achievements (on purpose).
 - Builds are not byte-identical between runs: ffmpeg gives each Ogg stream a random serial number.
+
+## Command line
+
+```
+python maestro_mods.py build [audio files...]   add files to songs/, build all, install
+python maestro_mods.py build --out dist         write the pak to dist/ instead of the game folder
+python maestro_mods.py templates                list templates
+  --game "D:\SteamLibrary\steamapps\common\Maestro"   if auto-detection fails
+```
 
 ## Repository layout
 
 ```
-maestro_mods.py     command line
+build.bat           double-click / drop files here
+maestro_mods.py     command line: song discovery, build, verify, install
+kit/chart.py        gameplay generator (patterns, accents, dynamics, cues, camera)
+kit/song.py         song builder: clone template, audio, charts, animation warp, texts, cache
+kit/audio.py        ffmpeg encoding, tags, loudness; beat tracking and band analysis
 kit/uasset.py       UE 4.27 cooked package reader/writer (tagged properties)
 kit/pak.py          pak v11 reader/writer
-kit/audio.py        ffmpeg encoding, beat tracking, loudness analysis
-kit/song.py         song builder (clone template, audio, chart, texts) + track-list override
 kit/verify.py       post-build checks
-songs/<id>/         one folder per song: song.json (+ your audio, not committed)
-TECHNICAL.md        how Maestro stores songs, file formats, algorithms, test results
+songs/              your audio (+ optional json); audio is git-ignored
+build/              per-song cache and check files (git-ignored)
+TECHNICAL.md        game internals, file formats, algorithms, test results
 ```
 
 ## Legal

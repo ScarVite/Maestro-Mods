@@ -207,10 +207,18 @@ def read_tag_extra(pkg, r, t):
 
 
 def fname(pkg, value):
-    if value != 'None' and '_' in value and value.rsplit('_', 1)[1].isdigit() and value not in pkg.names:
-        base, n = value.rsplit('_', 1)
+    """Encode a name string as (index, number), splitting a numeric suffix the way FName does ("X_3" = X #4)."""
+    base, _, n = value.rpartition('_')
+    if value not in pkg.names and base and n.isdigit() and (n == '0' or n[0] != '0'):
         return struct.pack('<ii', pkg.name_index(base), int(n) + 1)
     return struct.pack('<ii', pkg.name_index(value), 0)
+
+
+def prop(name, type, value, extra=None):
+    """A new top-level/struct property (no array index, no property GUID)."""
+    p = Prop()
+    p.name, p.type, p.index, p.extra, p.guid, p.value = name, type, 0, extra, None, value
+    return p
 
 
 def write_tag_extra(pkg, t, extra):
