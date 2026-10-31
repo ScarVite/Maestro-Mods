@@ -604,6 +604,7 @@ After the first in-game test:
 | Gesture spot always in the middle | One centre anchor | Anchor follows the cued section |
 | No choir | No choir template; choir animation came from the template | `choir` sections, choir template, choir curves and cues |
 | (from the save game) `EvaluatedMaxScore` 120 short on every custom song | Applause 0.4 s after the cut-off: the concert ended before the cut-off was judged | Applause ≥ 1 s after the cut-off, checked by `verify` (section 2.4) |
+| (found testing that fix) a file that ends abruptly left no room for the applause | `verify` rejected the song, so the build skipped it | 3 s of silence after the music (`song.TAIL`); tested with a 45 s excerpt cut mid-music |
 
 ## 8. Tests performed
 

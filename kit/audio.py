@@ -43,11 +43,13 @@ def loudness_stats(src):
     return (float(i[-1]) if i else None), (float(pk[-1]) if pk and pk[-1] != '-inf' else None)
 
 
-def encode_ogg(src, dst, pad_s=0.0, start=None, length=None, mono=False, gain_db=0.0, extra_filter=None):
-    """Encode to 48 kHz Ogg Vorbis (the format the game cooks). Returns the file bytes and sample count."""
+def encode_ogg(src, dst, pad_s=0.0, start=None, length=None, mono=False, gain_db=0.0, extra_filter=None, tail_s=0.0):
+    """Encode to 48 kHz Ogg Vorbis (the format the game cooks), with `pad_s` silence before and `tail_s` after.
+    Returns the file bytes and sample count."""
     filters = [f'adelay={int(round(pad_s * 1000))}:all=1'] if pad_s > 0 else []
     if abs(gain_db) > 0.05: filters.append(f'volume={gain_db:.2f}dB')
     if extra_filter: filters.append(extra_filter)
+    if tail_s > 0: filters.append(f'apad=pad_dur={tail_s:.3f}')
     args = []
     if start is not None: args += ['-ss', f'{start:.3f}']
     if length is not None: args += ['-t', f'{length:.3f}']

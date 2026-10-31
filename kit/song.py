@@ -33,6 +33,7 @@ UNKNOWN_COMPOSER = '/Game/UI/Book/Textures/TRACK_LORE/COMPOSER/T_Unknown_Wellerm
 COUNT_IN = chart.COUNT_IN
 AUDIO_EXT = {'.flac', '.mp3', '.ogg', '.wav', '.m4a', '.opus', '.aac', '.wma', '.aif', '.aiff'}
 IMAGE_EXT = ('.jpg', '.jpeg', '.png', '.webp')
+TAIL = 3.0  # s of silence after the music: room for the applause when a file ends abruptly
 IMAGES = {'cover': ('cover', 512, 512), 'composer': ('composer_image', 256, 307)}  # kind: (json key, size like the game's)
 KIT_HASH = hashlib.sha1(b''.join(p.read_bytes() for p in sorted(Path(__file__).parent.glob('*.py'))  # + learned weights
                                   + sorted(Path(__file__).parent.glob('*.json')))).hexdigest()
@@ -489,8 +490,9 @@ def build_song(reader, song, build):
     if target is not None and have is not None:  # match the template's loudness without clipping
         gain = max(-20.0, min(20.0, target - have, -1.0 - peak if peak is not None else 20.0))
     print(f'[{sid}] encoding audio ({gain:+.1f} dB to match "{T}")')
-    main, main_n = audio.encode_ogg(song['audio'], build / 'main.ogg', t['pad'], gain_db=gain)
-    fail, fail_n = audio.encode_ogg(song['audio'], build / 'fail.ogg', t['pad'], gain_db=gain, extra_filter='vibrato=f=4:d=0.6')
+    main, main_n = audio.encode_ogg(song['audio'], build / 'main.ogg', t['pad'], gain_db=gain, tail_s=TAIL)
+    fail, fail_n = audio.encode_ogg(song['audio'], build / 'fail.ogg', t['pad'], gain_db=gain, extra_filter='vibrato=f=4:d=0.6',
+                                    tail_s=TAIL)
     pstart = song.get('preview_start')
     pstart = max(0.0, min(float(song['duration'] / 3 if pstart is None else pstart), song['duration'] - 12))
     prev, prev_n = audio.encode_ogg(song['audio'], build / 'preview.ogg', start=pstart, length=12, mono=True, gain_db=gain,
