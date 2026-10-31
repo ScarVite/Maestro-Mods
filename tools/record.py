@@ -64,13 +64,16 @@ def rows(before, after, charts):
         played = plays1.get(key, 0) - plays0.get(key, 0)
         s0, s1 = stats0.get(key, {}), stats1.get(key, {})
         if not played and s0 == s1: continue
-        row = dict(key=key, played=played, plays=plays1.get(key, 0), before=s0, after=s1)
-        if key in charts:
+        row = dict(key=key, played=played, plays=plays1.get(key, 0), before=s0, after=s1, notes=[])
+        if played and s0 == s1:  # the game kept an earlier run (likely your best), so its numbers aren't this run's
+            row['notes'] = ['saved stats unchanged: this run did not replace the saved one (the save seems to keep your '
+                            'best run), so the numbers above are from an earlier run']
+        elif key in charts:
             ch, gap = charts[key], s1.get('MaxScore', 0) - s1.get('EvaluatedMaxScore', 0)
-            row['chart'] = ch
             row['notes'] = ([f'{gap} points never evaluated by the game' + (' (= the cut-off)' if gap == 120 else '')] if gap else []) + \
                            ([] if s1.get('MaxScore') in (None, ch['max']) else
                             [f"saved MaxScore {s1['MaxScore']} != installed chart {ch['max']}: played an older build"])
+        if key in charts: row['chart'] = charts[key]
         out.append(row)
     return out
 
@@ -88,7 +91,7 @@ def report(rows_, notes, started):
         if 'chart' in r:
             c = r['chart']
             lines.append(f"- installed chart: {c['gestures']} gestures, {c['cues']} cues, dynamics {c['dynamics']}, max {c['max']}")
-            lines += [f'- **{n}**' for n in r['notes']]
+        lines += [f'- **{n}**' for n in r['notes']]
         lines.append('')
     if not rows_: lines += ['Nothing changed in the save (no song finished?).', '']
     if notes: lines += ['## Your notes', ''] + notes + ['']

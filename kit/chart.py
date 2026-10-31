@@ -182,7 +182,8 @@ def family_candidates(m, end, names, pos, free, det):
     scale = {}
     for f, s in det['families'].items():
         top = sorted(s)[int(0.95 * (len(s) - 1))] if s else 0.0
-        if top >= (detect_plays_from(det, f) if det.get('activity') else 0.02): scale[f] = max(top, 0.05)  # else: never plays
+        level = detect_plays_from(det, f) if det.get('activity') and f not in det.get('raw_families', ()) else 0.02
+        if top >= level: scale[f] = max(top, 0.05)  # else: never plays
     half = det.get('win', 10.24) / 2
     at = lambda f, t: detect_at(det, f, t) / scale[f]
     pools = {f: [n for n, _ in names.most_common() if n in FAMILIES[f]] for f in FAMILIES if f != 'choir' and f in scale}

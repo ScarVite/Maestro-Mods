@@ -142,16 +142,22 @@ def neural_beats(song, analysis, cache):
     (beats per bar, a downbeat in seconds) for chart.make_charts; (None, None) = the kit's own tracker and meter
     detection. A json `beats_file` or `bpm_hint` keeps the kit's tracker (they are made for it)."""
     if song.get('beats_file') or song.get('bpm_hint') or not detect.beats_available(): return None, None
-    beats, downs = detect.beats(song['audio'], cache)
+    try:
+        beats, downs = detect.beats(song['audio'], cache)
+    except Exception as ex:  # optional: the kit's own tracker takes over
+        print(f'! {song["audio"].name}: neural beat tracking failed ({type(ex).__name__}: {ex}), using the kit\'s tracker')
+        return None, None
     if len(beats) < 16: return None, None
     analysis['beats'] = beats
     per_bar = Counter(sum(a <= b < c for b in beats) for a, c in zip(downs, downs[1:]))
     meter = max(per_bar, key=per_bar.get) if per_bar else None
     if meter not in (3, 4): return None, None
-    # the bar phase most downbeats agree on (single ones can be off by a beat), anchored at its first downbeat
+    # the bar phase most downbeats agree on (single ones can be off by a beat), anchored mid-song: the first ones may
+    # be in a quiet intro that plan_timeline cuts, and a trimmed anchor would snap to beat 0
     idx = [min(range(len(beats)), key=lambda j: abs(beats[j] - d)) for d in downs]
     phase = Counter(j % meter for j in idx).most_common(1)[0][0]
-    return meter, beats[next(j for j in idx if j % meter == phase)]
+    agree = [j for j in idx if j % meter == phase]
+    return meter, beats[agree[len(agree) // 2]]
 
 
 def plan_timeline(song, analysis, build):
@@ -475,12 +481,17 @@ def build_song(reader, song, build):
         with zipfile.ZipFile(cache) as z:
             return {n: z.read(n) for n in z.namelist()}
 
-    det = None
+    det, st = None, song['audio'].stat()
+    stamp = f'{st.st_size}_{st.st_mtime_ns}'
+    for old in [*build.glob('instruments_*.json'), *build.glob('instruments_*.npy'), *build.glob('beats_*.json')]:
+        if stamp not in old.name: old.unlink()  # caches of an earlier version of the audio file
     if detect.available():
-        a = song['audio'].stat()
-        cached = build / f'instruments_{a.st_size}_{a.st_mtime_ns}.json'
-        if not cached.exists(): print(f'[{sid}] detecting instruments (first time for this song: a few minutes)')
-        det = detect.detect(song['audio'], cached)
+        cached = build / f'instruments_{stamp}.json'
+        if not detect.cached(cached): print(f'[{sid}] detecting instruments (once per song: seconds on a GPU, minutes on a CPU)')
+        try:
+            det = detect.detect(song['audio'], cached)
+        except Exception as ex:  # optional: the build goes on with frequency-band cues
+            print(f'! [{sid}] instrument detection failed ({type(ex).__name__}: {ex}), building without it')
     # Hand-marked sections win over the detection (an empty "choir" switches the choir off).
     manual = manual_sections(song)
     auto = editor_sections(det) if det else {}
@@ -516,8 +527,7 @@ def build_song(reader, song, build):
 
     print(f'[{sid}] analysing "{song["audio"].name}"')
     analysis = audio.analyse(song['audio'], song.get('bpm_hint'))
-    st = song['audio'].stat()
-    meter, downbeat = neural_beats(song, analysis, build / f'beats_{st.st_size}_{st.st_mtime_ns}.json')
+    meter, downbeat = neural_beats(song, analysis, build / f'beats_{stamp}.json')
     t = plan_timeline(song, analysis, build)
 
     (build / 'template.ogg').write_bytes(wave_ogg(*info['main_wave']))

@@ -38,7 +38,7 @@ def available():
     try:
         import torch, transformers  # noqa: F401
         return True
-    except ImportError:
+    except Exception:  # not only ImportError: a broken install can fail loading its DLLs (OSError)
         return False
 
 
@@ -46,8 +46,14 @@ def beats_available():
     try:
         import beat_this  # noqa: F401
         return True
-    except ImportError:
+    except Exception:
         return False
+
+
+def cached(cache, hop=HOP):
+    """Whether analyse() has the model output for this song cached (else it runs the model: minutes on a CPU)."""
+    if not (cache.exists() and cache.with_suffix('.npy').exists()): return False
+    return json.loads(cache.read_text()).get('hop') == hop
 
 
 def beats(src, cache):
@@ -81,9 +87,7 @@ def analyse(src, cache, hop=HOP):
     `cache` (json) and `cache`.npy."""
     import numpy as np
     emb_path = cache.with_suffix('.npy')
-    if cache.exists() and emb_path.exists():
-        raw = json.loads(cache.read_text())
-        if raw.get('hop') == hop: return raw, np.load(emb_path)
+    if cached(cache, hop): return json.loads(cache.read_text()), np.load(emb_path)
     if src is None: raise FileNotFoundError(f'{cache}: no detection cached')
     import torch
     torch.set_num_threads(os.cpu_count() or 4)
@@ -92,8 +96,10 @@ def analyse(src, cache, hop=HOP):
     index = {name: i for i, name in model.config.id2label.items()}
     columns = {f: [index[n] for n in names if n in index] for f, names in LABELS.items()}
     taken = {}
+    ast = model.audio_spectrogram_transformer
+    layers = getattr(ast, 'layers', None) or ast.encoder.layer  # transformers 5.x / 4.x
     for n in LAYERS:  # capture the token states of these layers on the way through
-        model.audio_spectrogram_transformer.layers[n - 1].register_forward_hook(
+        layers[n - 1].register_forward_hook(
             lambda mod, inp, out, n=n: taken.__setitem__(n, out[0] if isinstance(out, tuple) else out))
     pcm = np.frombuffer(audio.decode(src, 1, rate=RATE)[0].tobytes(), dtype=np.float32)
     starts = range(0, max(1, int((len(pcm) / RATE - WIN) / hop) + 1))
@@ -140,7 +146,7 @@ def detect(src, cache, hop=HOP):
     w = section_model()
     if not w: return dict(raw, audioset=raw['families'])
     return dict(raw, audioset=raw['families'], families=section_activity(emb, w, raw['families']), activity=True,
-                auc=w['auc_unseen'], on=w.get('on', {}))
+                auc=w['auc_unseen'], on=w.get('on', {}), raw_families=w.get('raw', []))
 
 
 def plays_from(det, family):

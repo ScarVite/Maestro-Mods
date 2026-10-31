@@ -18,17 +18,22 @@ EDITABLE = ('enabled', 'title', 'composer', 'composer_description', 'description
 
 
 def serve(root, discover, make_song, families, templates):
-    build_state = {'running': False, 'log': ''}
+    build_state, known = {'running': False, 'log': ''}, {}
 
-    def songs():
-        out = {}
-        for audio_path, cfg, base, own in discover():
-            try:
-                s = make_song(audio_path, cfg, base, own)
-            except SystemExit:
-                continue
-            out[s['id']] = dict(song=s, cfg=cfg, json=base / 'song.json' if own else audio_path.with_suffix('.json'))
-        return out
+    def songs(refresh=False):
+        """{id: song}; read again (ffprobe per song) only for the song list or an id not seen yet, not per audio request."""
+        if refresh or not known:
+            known.clear()
+            for audio_path, cfg, base, own in discover():
+                try:
+                    s = make_song(audio_path, cfg, base, own)
+                except SystemExit:
+                    continue
+                known[s['id']] = dict(song=s, cfg=cfg, json=base / 'song.json' if own else audio_path.with_suffix('.json'))
+        return known
+
+    def song(sid):
+        return songs().get(sid) or songs(refresh=True).get(sid)
 
     def run_build():
         build_state.update(running=True, log='')
@@ -52,7 +57,16 @@ def serve(root, discover, make_song, families, templates):
             self.end_headers()
             self.wfile.write(data)
 
+        def local(self):
+            """Only this page may use the editor: other websites in the browser can't (cross-site requests, DNS
+            rebinding), since they would send another Origin or Host."""
+            hosts = {f'127.0.0.1:{PORT}', f'localhost:{PORT}'}
+            origin = self.headers.get('Origin')
+            return self.headers.get('Host') in hosts and (origin is None or origin.split('//', 1)[-1] in hosts)
+
         def do_GET(self):
+            if not self.local():
+                return self.reply({'error': 'forbidden'}, code=403)
             if self.path == '/':
                 return self.reply((Path(__file__).parent / 'ui.html').read_bytes(), 'text/html; charset=utf-8')
             if self.path == '/api/songs':
@@ -62,7 +76,7 @@ def serve(root, discover, make_song, families, templates):
                          settings={k: v['cfg'][k] for k in EDITABLE if k in v['cfg']},
                          defaults={k: v['song'].get(k) for k in ('title', 'composer', 'year', 'description')},
                          built=(root / 'build' / i / 'editor.json').exists())
-                    for i, v in sorted(songs().items())]))
+                    for i, v in sorted(songs(refresh=True).items())]))
             if self.path == '/api/build':
                 return self.reply(build_state)
             m = re.fullmatch(r'/api/(editor|audio)/(\w+)', self.path)
@@ -72,7 +86,7 @@ def serve(root, discover, make_song, families, templates):
             if kind == 'editor':
                 f = root / 'build' / sid / 'editor.json'
                 return self.reply(json.loads(f.read_text()) if f.exists() else None)
-            entry = songs().get(sid)
+            entry = song(sid)
             if not entry:
                 return self.reply({'error': 'unknown song'}, code=404)
             self.send_audio(entry['song']['audio'])
@@ -83,8 +97,10 @@ def serve(root, discover, make_song, families, templates):
             start, end = 0, size - 1
             r = re.match(r'bytes=(\d*)-(\d*)', self.headers.get('Range', ''))
             if r and (r.group(1) or r.group(2)):
-                start = int(r.group(1)) if r.group(1) else size - int(r.group(2))
+                start = int(r.group(1)) if r.group(1) else max(0, size - int(r.group(2)))
                 end = min(int(r.group(2)), size - 1) if r.group(1) and r.group(2) else size - 1
+                if start >= size or start > end:  # nothing of the file in that range
+                    return self.reply(b'', 'text/plain', 416, [('Content-Range', f'bytes */{size}')])
             with open(path, 'rb') as f:
                 f.seek(start)
                 data = f.read(end - start + 1)
@@ -92,6 +108,8 @@ def serve(root, discover, make_song, families, templates):
             self.reply(data, AUDIO_TYPES.get(path.suffix.lower(), 'application/octet-stream'), 206 if r else 200, headers)
 
         def do_POST(self):
+            if not self.local():
+                return self.reply({'error': 'forbidden'}, code=403)
             if self.path == '/api/build':
                 if not build_state['running']:
                     threading.Thread(target=run_build, daemon=True).start()
@@ -107,7 +125,7 @@ def serve(root, discover, make_song, families, templates):
                 target.write_bytes(self.rfile.read(int(self.headers.get('Content-Length', 0))))
                 return self.reply({'added': name})
             m = re.fullmatch(r'/api/settings/(\w+)', self.path)
-            entry = songs().get(m.group(1)) if m else None
+            entry = song(m.group(1)) if m else None
             if not entry:
                 return self.reply({'error': 'unknown song'}, code=404)
             changes = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))) or b'{}')

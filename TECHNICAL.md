@@ -675,6 +675,13 @@ After the first in-game test:
 | No choir | No choir template; choir animation came from the template | `choir` sections, choir template, choir curves and cues |
 | (from the save game) `EvaluatedMaxScore` 120 short on every custom song | Applause 0.4 s after the cut-off: the concert ended before the cut-off was judged | Applause ≥ 1 s after the cut-off, checked by `verify` (section 2.4) |
 | (found building with the section model) a choir song got Danse Macabre, which has no choir | The choir counted a fixed 0.3 against near-100 % shares of the other sections | Choir songs choose among choir templates only |
+| (review) optional detection / beat tracking raising anything but ImportError (CUDA out of memory, DLL load errors) | The whole build stopped | Caught: the song builds without it, with a message; tested by forcing a failure |
+| (review) transformers 4.x installs (`encoder.layer` instead of `layers`) | Detection crashed | Both layouts |
+| (review) bar phase anchored at the first downbeat, which can sit in a quiet intro that gets cut | Every bar start a beat off | Anchored at a mid-song downbeat of the majority phase |
+| (review) recorder said "played an older build" after a run that didn't beat the saved one | Misleading A/B reports | Unchanged stats are reported as "from an earlier run" |
+| (review) piano / harp (raw AudioSet) needed 0.3 to count as present | Practically never cued | Their old 0.02 threshold |
+| (review) editor accepted requests from any website; re-read every song (ffprobe) per audio request; bad ranges got 206 | Other pages could change settings / start builds; slow seeking | Origin / Host check (403), cached song list, 416 |
+| (review) silent re-detection after updates; stale detection caches kept per audio version | Looked like a hang; build/ grew | Message whenever detection runs; caches of older audio versions are removed |
 | (found testing that fix) a file that ends abruptly left no room for the applause | `verify` rejected the song, so the build skipped it | 3 s of silence after the music (`song.TAIL`); tested with a 45 s excerpt cut mid-music |
 
 ## 8. Tests performed
