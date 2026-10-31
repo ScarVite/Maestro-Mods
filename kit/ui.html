@@ -161,8 +161,8 @@ function draw() {
   if (settings.downbeat != null) { ctx.fillStyle = '#6ea8ff'; ctx.fillRect(settings.downbeat * px() - 1, 0, 3, ROW); }
   meta?.families.forEach((f, i) => {
     const y = (FIXED.length + i) * ROW, c = COLORS[f] || '#aaa', det = ed?.detection;
-    if (det && det.families[f]) {  // detection strength, relative to this song's range
-      const s = det.families[f], top = Math.max(.05, [...s].sort((a, b) => a - b)[Math.floor(.95 * (s.length - 1))]);
+    if (det && det.families[f]) {  // section activity 0..1 (raw AudioSet probabilities: relative to this song's range)
+      const s = det.families[f], top = det.activity ? 1 : Math.max(.05, [...s].sort((a, b) => a - b)[Math.floor(.95 * (s.length - 1))]);
       s.forEach((v, k) => { ctx.globalAlpha = Math.min(1, v / top) * .45; ctx.fillStyle = c;
         ctx.fillRect((det.start + (k - .5) * det.hop) * px(), y + 1, det.hop * px(), ROW - 2); });
       ctx.globalAlpha = 1;

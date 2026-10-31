@@ -18,6 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from maestro_mods import GAME_PAK, find_game
 from kit import audio, chart, cue_model, detect, pak, song as songlib
 from kit.uasset import read_props
+from detect_base import EVAL_HOP
+import train_sections
 
 SONGS = ['Vivaldi_Winter', 'Dvorak_FromTheNewWorld', 'Tchaikovski_SwanLake', 'SaintSaens_DanseMacabre',
          'Mozart_FigaroWedding', 'Verdi_DiesIrae', 'Prokofiev_BattleIce', 'Wagner_RideOfTheValkyries']
@@ -86,7 +88,7 @@ def evaluate(reader, T, tmp, use_detect=True):
     if use_detect and detect.available():
         cache = Path(__file__).resolve().parents[1] / 'build' / 'eval' / f'{T}.json'
         cache.parent.mkdir(parents=True, exist_ok=True)
-        det = detect.detect(ogg, cache)
+        det = train_sections.unseen(T, detect.detect(ogg, cache, hop=EVAL_HOP))
     analysis = audio.analyse(ogg)
     t = songlib.plan_timeline({'audio': ogg, 'base': tmp}, analysis, tmp)
     times, energy, _ = audio.loudness(ogg)

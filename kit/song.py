@@ -125,7 +125,8 @@ def manual_sections(song):
 
 
 def editor_sections(det):
-    """Detected sections per family for the editor; relative thresholds (choir: calibrated, see detect.sections)."""
+    """Detected sections per family; without the section model relative thresholds (choir: see detect.sections)."""
+    if det.get('activity'): return {f: detect.sections(det, f) for f in det['families']}
     out = {}
     for f, s in det['families'].items():
         top = sorted(s)[int(0.95 * (len(s) - 1))] if s else 0.0
@@ -338,6 +339,24 @@ def set_curve(pkg, i, keys):
     set_export_props(pkg, i, props, tail)
 
 
+def gate_keys(spans, pad, on, off):
+    """Curve keys: `on` inside the spans (song seconds), `off` outside, with ramps like the base game's (0.2-0.4 s)."""
+    return [(0.0, off)] + [k for s, e in spans for k in
+                           ((max(0.0, s + pad - 0.4), off), (s + pad, on), (e + pad, on), (e + pad + 0.2, off))]
+
+
+def musician_spans(musician, playing):
+    """[(start, end)] where a template musician should play: the union of its families' sections in `playing`
+    (gaps under 1 s closed, so the ramps never overlap); None = no say, keep the template's motion."""
+    fams = [f for f in chart.musician_families(musician) if f in playing]
+    if not fams: return None
+    out = []
+    for s, e in sorted(x for f in fams for x in playing[f]):
+        if out and s - out[-1][1] < 1.0: out[-1] = (out[-1][0], max(out[-1][1], e))
+        else: out.append((s, e))
+    return out
+
+
 def make_warp(old, old_cut, new, new_cut):
     """Template time -> new time: the template's beat grid mapped proportionally onto the new one."""
     def frac(grid, t):
@@ -420,16 +439,13 @@ def cache_key(reader, song):
 
 
 def choose_template(det, choir):
-    """The template whose cue sections cover most of what the detection hears (time share per family); a choir
-    template only when there is a choir, since its choir would otherwise sit silent on stage."""
+    """The template whose cue sections cover most of what the detection hears (time share per family). Songs with a
+    choir always get a choir template and others never do: the choir would be missing or sit silent on stage."""
     if not det: return CHOIR_TEMPLATE if choir else DEFAULT_TEMPLATE
-    heard = {f: sum(v >= 0.3 for v in s) / max(1, len(s)) for f, s in det['families'].items()}
-    heard['choir'] = 0.3 if choir else 0.0
-
-    def cover(T):
-        families = {chart.FAMILY_OF.get(n) for n in TEMPLATE_CUES[T].split()}
-        return sum(p for f, p in heard.items() if f in families) - (0 if choir or 'choir' not in families else 1)
-    return max(TEMPLATE_CUES, key=cover)
+    heard = detect.heard(det)
+    families = lambda T: {chart.FAMILY_OF.get(n) for n in TEMPLATE_CUES[T].split()}
+    return max((T for T in TEMPLATE_CUES if ('choir' in families(T)) == bool(choir)),
+               key=lambda T: sum(p for f, p in heard.items() if f in families(T) and f != 'choir'))
 
 
 def build_song(reader, song, build):
@@ -457,9 +473,11 @@ def build_song(reader, song, build):
             det['families'][f] = [float(any(a <= det['start'] + i * det['hop'] <= b for a, b in secs))
                                   for i in range(len(next(iter(raw.values()))))]
     choir = manual['choir'] if 'choir' in manual else auto.get('choir', [])
+    # musicians play where their family does: hand-marked, or detected by a section model reliable for that family
+    playing = {**{f: s for f, s in auto.items() if detect.reliable(det, f)}, **manual} if det else {}
     T = song.get('template') or choose_template(det, bool(choir))
     if det:
-        heard = sorted(((sum(v >= 0.3 for v in s) / len(s), f) for f, s in det['families'].items() if s), reverse=True)
+        heard = sorted(((p, f) for f, p in detect.heard(det).items()), reverse=True)
         print(f'[{sid}] heard: ' + ', '.join(f'{f} {p:.0%}' for p, f in heard if p >= 0.05) + f' -> template {T}'
               + (f"; choir at {', '.join(f'{s // 60:.0f}:{s % 60:02.0f}-{e // 60:.0f}:{e % 60:02.0f}' for s, e in choir)}" if choir else ''))
 
@@ -515,7 +533,7 @@ def build_song(reader, song, build):
         beats=[round(b, 3) for b in t['beats'][:t['cut'] + 1]],
         downbeats=[round(t['beats'][j], 3) for j in sorted(meta['downbeats']) if j <= t['cut']],
         loud=[round(x, 1) for x in m.loud[:t['cut'] + 1]],
-        detection=det and dict(start=det['start'], hop=det['hop'], families=raw),
+        detection=det and dict(start=det['start'], hop=det['hop'], families=raw, activity=bool(det.get('activity'))),
         auto={f: [list(x) for x in v] for f, v in auto.items()}, manual={f: [list(x) for x in v] for f, v in manual.items()},
         cues={d: [[sec(i), chart.FAMILY_OF.get(n, 'other'), n] for i, n in ch['cues']] for d, ch in charts.items()})))
     print(f'[{sid}] {60 / t["period"]:.0f} BPM, {meta["meter"]}/4, final chord at {m.beats[final]:.1f} s, '
@@ -559,8 +577,10 @@ def build_song(reader, song, build):
                 if '/Musicians/Choir' in new_pkg and name.endswith(('_Idle', '_NotesFrequency')):
                     # The choir sings only in the song's choir sections (Idle 0 = singing), never at the template's.
                     on, off = (0.0, 1.0) if name.endswith('_Idle') else (0.35, 0.0)
-                    set_curve(pkg, i, [(0.0, off)] + [k for s, e in choir for k in
-                                                      ((s + t['pad'] - 0.4, off), (s + t['pad'], on), (e + t['pad'], on), (e + t['pad'] + 0.2, off))])
+                    set_curve(pkg, i, gate_keys(choir, t['pad'], on, off))
+                elif '/Musicians/' in new_pkg and name.endswith('_Idle'):
+                    spans = musician_spans(name[:-len('_Idle')], playing)
+                    if spans is not None: set_curve(pkg, i, gate_keys(spans, t['pad'], 0.0, 1.0))
             elif cls == 'ScoreAsset' and path.rsplit('_', 1)[1] in charts:  # (Verdi also has an unused Masterclass chart)
                 write_chart(pkg, i, charts[path.rsplit('_', 1)[1]], t, info, '/FlatScreen/' in path)
             elif cls in ('SoundCue', 'TrackAsset', 'MaestroMapAsset'):

@@ -396,16 +396,62 @@ Wagner 72 %, Verdi 61 % (49 %), Swan Lake 30 % (very free tempo, accelerating fr
 | saxophone | Saxophone |
 | mallets | Marimba/xylophone, Glockenspiel, Vibraphone |
 
-- **Cache:** results go to `build/<id>/instruments_<size>_<mtime>.json`. On this laptop's CPU, a 4-minute song takes ~2.5 minutes.
-- **Small numbers:** inside a full orchestra the probabilities are small (Verdi's strings peak at 0.25), so each family is judged relative to its own 95th percentile in that song. A family that never reaches 0.02 counts as absent.
+- **Cache:** `build/<id>/instruments_<size>_<mtime>.json` (AudioSet family probabilities) and `.npy` next to it (one
+  embedding per window, float16, see the section model below). Windows every 1 s. A 4-minute song takes ~6 minutes on
+  this laptop's CPU, seconds on an NVIDIA GPU (`setup.bat` installs CUDA PyTorch when it finds one; `detect.device()`).
+- **Small numbers:** inside a full orchestra the AudioSet probabilities are small (Verdi's strings peak at 0.25) and
+  often wrong about *which* section plays, which is why the section model below replaced them.
+
+**Section model** (`tools/train_sections.py` → `kit/section_model.json`): which families play when, learned from the
+base game itself.
+
+- **Labels:** every musician of every base song has a hand-animated `Idle` curve (0 = playing, 1 = resting), 5–15
+  on/off switches per song (Dvořák: 14 instruments, Prokofiev: 26). Per family and window the label is the share of
+  the window in which any of its musicians plays (`chart.musician_families`; families without musicians count as
+  silent). Compared with these, the AudioSet probabilities were often backwards: Dvořák's bassoon 0.006 while playing,
+  0.065 while resting.
+- **Features:** the AST's pooled output (768 values per 10 s window), cached by the same pass that gives the AudioSet
+  probabilities, so a song costs no more than before. A pilot on 8 songs: pooled 0.87 AUC, mean tokens of layer 4 /
+  8 / 12 0.81–0.85, all together 0.86.
+- **Model:** one logistic regression per family on the standardised features, L2 30, soft labels, each song weighted
+  the same; 21 base songs, 2419 windows (every 2 s, `tools/detect_base.py`; ~40 min on this laptop's CPU, once).
+- **Result**, leave-one-song-out ROC AUC (0.5 = chance, 1 = perfect):
+
+| Family | Songs | AudioSet | Section model |
+|---|---|---|---|
+| choir | 4 | 0.95 | **0.97** |
+| timpani | 16 | 0.80 | **0.83** |
+| drums | 11 | 0.57 | **0.79** |
+| cymbals | 8 | 0.68 | **0.89** |
+| bass | 16 | 0.66 | **0.95** |
+| strings | 8 | 0.68 | **0.93** |
+| brass | 19 | 0.61 | **0.88** |
+| woodwinds | 12 | 0.63 | **0.86** |
+| saxophone, mallets | 5, 2 | **0.84, 0.84** | 0.65, 0.56 |
+| piano, harp | 7, 4 | 0.62, 0.63 | 0.60, 0.61 |
+| **all** | 112 | 0.68 | **0.85** (each family with the better of the two) |
+
+- **Rare families** (few songs to learn from) keep the AudioSet probability where it does better on unseen songs:
+  saxophone and mallets through a 1-D calibration onto the same 0..1 scale (`calib`), piano and harp as they are
+  (`raw`, threshold 0.3 as before), since no level of theirs agrees with the musicians inside an orchestra.
+- **Playing threshold per family** (`on`): the level with the best Matthews correlation against the musicians over
+  all songs (F1 picked "plays everywhere" for weak detectors). E.g. choir 0.34 (right in 97 % of windows), strings
+  0.24 (98 %), drums 0.24 (86 %), brass 0.66 (82 %). Sections use hysteresis at `on` / 0.6 × `on`.
+- **Musicians** (`song.musician_spans`): every template musician whose family the model finds with AUC ≥ 0.75 on
+  unseen songs (`detect.reliable`) plays only inside that family's sections (its `Idle` curve is rewritten like the
+  choir's); hand-marked sections always count. Others (piano, harp, guitar) keep the template's motion.
+- **Fair scoring of everything downstream:** `build/eval/sections_unseen.npy` holds, per base song, the activity a
+  model trained without that song predicts; `tools/train_cues.py` and `tools/evaluate.py` use it, so they see what a
+  new song gets.
 - **Entrance** of a family at time t: probability of the window just after t minus the window just before t (t ± 5.12 s). That peaks at the entrance, whereas a single window smears it over 10 s.
-- **Choir sections:** hysteresis at 0.05 / 0.025. Gaps under 3 s are merged, and sections under 4 s are dropped. These thresholds are calibrated on Verdi's *Dies Irae* against the official choir animation.
+- **Choir sections:** hysteresis on the activity (without the section model: 0.05 / 0.025, calibrated on Verdi's *Dies Irae*). Gaps under 3 s are merged, and sections under 4 s are dropped.
 
 **Results against the base game** (`tools/evaluate.py`, the songs' own audio paired with the official charts):
 
 | | Without the model | With the model |
 |---|---|---|
-| Choir sections vs the official choir animation (overlap) | 0 % | **73 %**: Verdi 78 %, Orff *O Fortuna* 77 %, Prokofiev 64 % |
+| Choir sections vs the official choir animation (overlap) | 0 % | 73 % with AudioSet (Verdi 78 %, Prokofiev 64 %); **75 %** with the section model (Verdi 90 %, Prokofiev 61 %) |
+
 Expert cues against the official ones over 9 songs (same family within ±2 s):
 
 | Cues from | Precision | Recall | Number of cues vs official |
@@ -420,7 +466,12 @@ Then the family choice was learned (below). Same 8 songs as `tools/evaluate.py` 
 | Cues from | Precision | Recall |
 |---|---|---|
 | Model + bands, hand-made family rule | 31 % | 25 % |
-| **Model + bands, learned family** (default) | **34 %** | **29 %** (Vivaldi 30 → 49 %, Prokofiev 20 → 28 %, Verdi 17 → 23 %, Wagner 57 → 51 %) |
+| Model + bands, learned family | 34 % | 29 % (Vivaldi 30 → 49 %, Prokofiev 20 → 28 %, Verdi 17 → 23 %, Wagner 57 → 51 %) |
+| **Section model + bands, learned family** (default) | **35 %** | **30 %** (Prokofiev 48 % / 29 %, Swan Lake 37 % / 33 %) |
+
+The section model barely moves the cue agreement although it finds the sections far better: most sections play most
+of the time (strings 97 %, bass 92 %, woodwinds 90 % of the windows), so "who plays" rarely decides which of them the
+designers point at. Its gain is in the musicians and the choir.
 
 The official cue choices are one designer's reading of the score, so 100 % isn't the goal. The comparison says whether
 the cues point where a human would.
@@ -428,7 +479,7 @@ the cues point where a human would.
 **Using the families:**
 - **Cues** (`chart.family_candidates`): at each free bar or half-bar start, the strength of the moment is entrance + 0.3 × (level − song median) of the best family, normalised as above; the strongest moments get the cues. *Which* family is pointed at comes from the learned model below (fallback without `kit/cue_model.json`: the family with that best score). Three or more families entering at a loud moment gives `Tutti`. The cue then names a section from that family which the template has, the most used first: drums → `Drum`/`SnareDrum`/`BassDrum`/`Percussions`, brass → `Brass`/`FrenchHorn`/`Trumpet`/…, and so on (`chart.FAMILIES`).
 - **Choir:** detected choir sections drive the choir animation and get a choir cue on every difficulty, at the detected entrance.
-- **Template** (`song.choose_template`): the candidate whose cue sections cover the largest share of what's heard. A choir template is chosen only when a choir is present, since otherwise its choir would sit silent on stage. Candidates and their sections: Dvořák, Verdi (choir), Prokofiev Battle on the Ice (choir, percussion, sax), Orff Plango Vulnera (choir, piano), Danse Macabre (harp, mallets, percussion), Swan Lake (harp), Sing Sing Sing and Caravan (drum kit, piano, sax), Vivaldi (strings, harpsichord).
+- **Template** (`song.choose_template`): the candidate whose cue sections cover the largest share of what's heard. Songs with a choir always get a choir template and others never do (the choir would be missing, or sit silent on stage). Candidates and their sections: Dvořák, Verdi (choir), Prokofiev Battle on the Ice (choir, percussion, sax), Orff Plango Vulnera (choir, piano), Danse Macabre (harp, mallets, percussion), Swan Lake (harp), Sing Sing Sing and Caravan (drum kit, piano, sax), Vivaldi (strings, harpsichord).
 - **Hand-marked sections** (json `sections` / `choir`, or the editor) replace the detection for their family: probability 1 inside, 0 outside. Each section start is **reserved** as a cue on every difficulty: automatic dynamics covering that beat are dropped, and no two-hand gesture is placed there, so the cue always fits the base game's hand rules.
 
 **Learned cue family** (`kit/cue_model.py`, trained by `tools/train_cues.py` on the output of `tools/detect_base.py`):
@@ -444,7 +495,7 @@ the cues point where a human would.
   numpy. At build time it's a dot product in pure Python, weights in `kit/cue_model.json` (the build cache key
   includes them).
 - **Result, leave-one-song-out** (trained without the song it's tested on): **44 %** vs 40 % loudest family vs 32 %
-  hand-made, random ~20 %. Best: Vivaldi 72 %, Whiplash 68 %; worst: Mozart 23 %, Night on Bald Mountain 24 %.
+  hand-made, random ~20 %; on the section model's activity 45 % (loudest family 33 %). Best: Vivaldi 72 %, Whiplash 68 %; worst: Mozart 23 %, Night on Bald Mountain 24 %.
   The ceiling is low because the designers often cue a section the audio barely shows (e.g. the melody of a
   section within a tutti).
 
@@ -604,6 +655,7 @@ After the first in-game test:
 | Gesture spot always in the middle | One centre anchor | Anchor follows the cued section |
 | No choir | No choir template; choir animation came from the template | `choir` sections, choir template, choir curves and cues |
 | (from the save game) `EvaluatedMaxScore` 120 short on every custom song | Applause 0.4 s after the cut-off: the concert ended before the cut-off was judged | Applause ≥ 1 s after the cut-off, checked by `verify` (section 2.4) |
+| (found building with the section model) a choir song got Danse Macabre, which has no choir | The choir counted a fixed 0.3 against near-100 % shares of the other sections | Choir songs choose among choir templates only |
 | (found testing that fix) a file that ends abruptly left no room for the applause | `verify` rejected the song, so the build skipped it | 3 s of silence after the music (`song.TAIL`); tested with a 45 s excerpt cut mid-music |
 
 ## 8. Tests performed

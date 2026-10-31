@@ -70,8 +70,11 @@ texts, save into the song's json, "Save & build" with live log.
 - [ ] Learn the other choices from the base charts the same way: accents, dynamics placement, two-hand gestures
 - [ ] Single instruments inside a family (trumpet vs horn, violin vs cello): a model trained on orchestral stems,
       or source separation (e.g. Demucs) before tagging
-- [ ] Musician `Idle` curves from the detection (strings rest when no strings are heard), like the choir now
-- [ ] Faster detection: GPU PyTorch when available, or a smaller frame-level model (PANNs) in one pass
+- [x] Musician `Idle` curves from the detection (section model trained on the base game's musicians)
+- [ ] Check in-game: musicians rest / play with the song, nobody frozen at the wrong moment
+- [ ] Section model for piano and harp (no usable level inside an orchestra yet): more labelled songs, e.g. DLC songs
+- [ ] Cue timing from section entrances (the musicians' on-switches), compare with the official cue times
+- [x] Faster detection: CUDA PyTorch from `setup.bat` when an NVIDIA GPU is found
 - [ ] `Fermata` dynamics on long held notes (exists in the game, unused by base charts; test how the game handles it)
 - [ ] Smarter fail-mode audio (pitch drift + tempo wobble instead of a plain vibrato)
 

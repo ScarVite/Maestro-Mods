@@ -14,8 +14,8 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(ROOT / 'tools'))
-import evaluate
-from detect_base import base_songs
+import evaluate, train_sections
+from detect_base import EVAL_HOP, base_songs
 from kit import chart, cue_model, detect, pak, song as songlib
 
 
@@ -37,7 +37,7 @@ def dataset(reader):
         cache = ROOT / 'build' / 'eval' / f'{T}.json'
         if not cache.exists() or T.startswith('Tutorial'): continue
         names, cues = official(reader, T)
-        det = detect.detect(None, cache)
+        det = train_sections.unseen(T, detect.detect(None, cache, hop=EVAL_HOP))
         fams = cue_model.candidates(det, names)
         prep = cue_model.prepare(det)
         rows = [(fams, np.array([cue_model.features(prep, f, t) for f in fams]), fams.index(f))

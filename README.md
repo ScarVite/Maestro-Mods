@@ -26,9 +26,12 @@ flat-screen, a full orchestra on stage, and gestures that follow the music.
 1. Install [Python](https://www.python.org/downloads/) (tick "Add python.exe to PATH") and ffmpeg
    (`winget install Gyan.FFmpeg` or `scoop install ffmpeg`).
 2. Clone or copy this folder anywhere.
-3. Optional but recommended: double-click **`setup.bat`** once. It installs the instrument recognition (PyTorch CPU +
+3. Optional but recommended: double-click **`setup.bat`** once. It installs the instrument recognition (PyTorch +
    Hugging Face transformers + the AST AudioSet model, ~650 MB) into `.venv/` inside this folder; nothing else on the
    PC changes. Without it, builds still work and cues are guessed from frequency bands.
+   **With an NVIDIA graphics card** it installs PyTorch with CUDA instead (~2.5 GB download) and detection runs on the
+   GPU: seconds per song instead of several minutes. It ends with `running on CUDA` (or `CPU`). Running it again
+   switches an existing CPU install to the GPU. AMD cards use the CPU.
 
 ## Adding songs
 
@@ -51,9 +54,14 @@ To remove a song, delete it from `songs/` and build again. To uninstall everythi
 
 ## Instrument detection and the editor
 
-With `setup.bat` done, the first build of a song listens to it in 10-second windows (a few minutes per song on a CPU,
-cached afterwards) and prints what it heard, e.g. `heard: brass 19%, choir 18%, timpani 2% -> template Verdi_DiesIrae;
-choir at 0:04-1:39, 3:26-4:07`. From that:
+With `setup.bat` done, the first build of a song listens to it in 10-second windows (several minutes per song on a
+CPU, seconds on an NVIDIA GPU, cached afterwards) and prints what it heard, e.g. `heard: strings 95%, brass 60%,
+choir 30% -> template Verdi_DiesIrae; choir at 0:04-1:39, 3:26-4:07`.
+
+Which sections play when is learned from the game itself: every musician in every base song has a hand-made
+animation saying when it plays, and a small model on top of the AudioSet recogniser was trained on those
+(`tools/train_sections.py`). On songs it has never seen it gets strings, bass, brass, woodwinds, cymbals and choir
+right far more often than the plain recogniser did (ROC AUC 0.85 vs 0.68; details in TECHNICAL.md). From that:
 
 - **Cues** point at an instrument family at a bar start (drums → snare/bass drum/percussion, timpani, choir, piano,
   brass → trumpets/horns, strings, woodwinds, …), using the sections the chosen orchestra has. *Which* family is
@@ -61,6 +69,8 @@ choir at 0:04-1:39, 3:26-4:07`. From that:
   the designers' family 44 % of the time (always the loudest: 40 %; the old hand-made rule: 32 %). In whole charts,
   cues on the same family as the official ones went from 31 % to 34 % (and 25 % to 29 % of the official cues matched).
 - **Choir** sections are found automatically: the choir on stage sings there and you're cued when it comes in.
+- **Musicians play when their section plays** and rest when it doesn't (strings, bass, brass, woodwinds, timpani,
+  drums, cymbals, choir, sax, mallets), instead of copying the template song's motions.
 - **The orchestra** (the *template*) is picked to cover what's heard: choir → Verdi/Prokofiev, choir + piano → Orff,
   drum kit + piano + sax → big band, harp → Danse Macabre/Swan Lake, otherwise Dvořák.
 
@@ -229,6 +239,7 @@ kit/chart.py        gameplay generator (patterns, accents, dynamics, cues, camer
 kit/song.py         song builder: clone template, audio, charts, animation warp, texts, cache
 kit/detect.py       instrument recognition (AST AudioSet model), choir sections, entrances
 kit/cue_model.py    which family a cue points at, learned from the base game (weights: cue_model.json)
+kit/section_model.json   which sections play when, learned from the base game's musicians (used by detect.py)
 kit/save.py         reads the game's save (scores, accuracy, stars, play counts)
 kit/ui.py, ui.html  the song editor (local web page)
 kit/audio.py        ffmpeg encoding, tags, loudness, images; beat tracking and band analysis
@@ -237,7 +248,7 @@ kit/uasset.py       UE 4.27 cooked package reader/writer (tagged properties)
 kit/pak.py          pak v11 reader/writer
 kit/verify.py       post-build checks
 tools/evaluate.py   scores the generator against the base game's own charts (see TECHNICAL.md)
-tools/detect_base.py, train_cues.py   instrument detection on all base songs, cue model training
+tools/detect_base.py, train_sections.py, train_cues.py   detection on all base songs, section and cue model training
 tools/record.py     play-session recorder (record.bat)
 sessions/           play-session reports
 songs/              your audio (+ optional json); audio is git-ignored

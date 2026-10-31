@@ -7,7 +7,7 @@ Beat j = j-th beat of the song (original audio time). Grid index = position in t
 import math, statistics
 from collections import Counter
 
-from .detect import at as detect_at, rise as detect_rise
+from .detect import at as detect_at, plays_from as detect_plays_from, rise as detect_rise
 
 UP, DOWN, LEFT, RIGHT, DOWNLEFT, DOWNRIGHT = range(6)  # EScoreToken
 NORMAL, LOW, ACCENT = range(3)                         # EScoreTokenType
@@ -55,6 +55,12 @@ FAMILIES = {
 }
 FAMILY_OF = {name: f for f, names in reversed(FAMILIES.items()) for name in names}  # first family listed wins
 FAMILY_OF.update(Tutti='tutti')
+MUSICIAN_EXTRA = {'BassClarinette': ('woodwinds',), 'ContraBassoon': ('woodwinds',), 'BassGuitar': ('bass',)}
+
+
+def musician_families(name):
+    """Families a musician of the base game plays in (`Cello` -> bass and strings); () for e.g. `Guitar`."""
+    return MUSICIAN_EXTRA.get(name) or tuple(f for f, names in FAMILIES.items() if name in names)
 
 
 def db(e):
@@ -176,7 +182,7 @@ def family_candidates(m, end, names, pos, free, det):
     scale = {}
     for f, s in det['families'].items():
         top = sorted(s)[int(0.95 * (len(s) - 1))] if s else 0.0
-        if top >= 0.02: scale[f] = max(top, 0.05)
+        if top >= (detect_plays_from(det, f) if det.get('activity') else 0.02): scale[f] = max(top, 0.05)  # else: never plays
     half = det.get('win', 10.24) / 2
     at = lambda f, t: detect_at(det, f, t) / scale[f]
     pools = {f: [n for n, _ in names.most_common() if n in FAMILIES[f]] for f in FAMILIES if f != 'choir' and f in scale}
