@@ -5,8 +5,8 @@ flat-screen, a full orchestra on stage, and gestures that follow the music.
 
 **Drop a `.flac` / `.mp3` onto `build.bat` → start the game → the song is in the track list.**
 
-- Gestures follow the song's beat and meter with real conducting patterns. Accents land on the big hits,
-  crescendos on real swells.
+- Gestures follow the song's beat and meter with real conducting patterns, using a neural beat tracker (89 % of
+  beats on the game's own beat grid for its songs, 77 % before). Accents land on the big hits, crescendos on real swells.
 - **You point at what you hear**: an instrument-recognition model (optional, `setup.bat`) detects choir, drums,
   timpani, cymbals, piano, harp, bass, strings, brass, woodwinds, saxophone and mallets. Cues point at the
   section that comes in, the choir sings where the song has one, and the orchestra is picked to match.
@@ -28,7 +28,8 @@ flat-screen, a full orchestra on stage, and gestures that follow the music.
 2. Clone or copy this folder anywhere.
 3. Optional but recommended: double-click **`setup.bat`** once. It installs the instrument recognition (PyTorch +
    Hugging Face transformers + the AST AudioSet model, ~650 MB) into `.venv/` inside this folder; nothing else on the
-   PC changes. Without it, builds still work and cues are guessed from frequency bands.
+   PC changes. It also installs the neural beat tracker *beat_this* (~80 MB), which puts gestures on the beat far more
+   reliably. Without it, builds still work: the kit's own beat tracker, cues guessed from frequency bands.
    **With an NVIDIA graphics card** it installs PyTorch with CUDA instead (~2.5 GB download) and detection runs on the
    GPU: seconds per song instead of several minutes. It ends with `running on CUDA` (or `CPU`). Running it again
    switches an existing CPU install to the GPU. AMD cards use the CPU.
@@ -138,7 +139,7 @@ Put a json file next to the audio with the same name (`songs/My Song.json` for `
 | `choir` | Where a choir sings, e.g. `"1:03-1:22, 3:10-3:40"` (or `[[63, 82], [190, 220]]` in seconds). Replaces the detection: the choir on stage sings only there, and every difficulty cues you to point at it when it comes in. `""` = no choir. Without it (and without the model) the choir stays silent. |
 | `enabled` | `false` = keep the song in `songs/` but leave it out of the game (the editor's checkbox). |
 | `sections` | Where other instruments play, same format, per family: `choir timpani drums cymbals piano harp bass strings brass woodwinds saxophone mallets`. Replaces the detection for that family; each section start becomes a cue on every difficulty. Easiest to set with the editor. |
-| `bpm_hint` | Tempo you want to conduct, if the detected one is half or double what you expect (the gesture density per difficulty adapts either way). |
+| `bpm_hint` | Tempo you want to conduct, if the detected one is half or double what you expect (the gesture density per difficulty adapts either way). Uses the kit's own beat tracker instead of the neural one. |
 | `meter` | `3` for waltz-like music, `4` otherwise. Detected automatically. |
 | `downbeat` | Time in seconds of any "1" of a bar, if the detected bar start is off. |
 | `beats_file` | Text file with your own beat times in seconds (one per line). Replaces beat detection completely. |
@@ -248,6 +249,7 @@ kit/uasset.py       UE 4.27 cooked package reader/writer (tagged properties)
 kit/pak.py          pak v11 reader/writer
 kit/verify.py       post-build checks
 tools/evaluate.py   scores the generator against the base game's own charts (see TECHNICAL.md)
+tools/compare_beats.py   beat trackers against the official beat grids
 tools/detect_base.py, train_sections.py, train_cues.py   detection on all base songs, section and cue model training
 tools/record.py     play-session recorder (record.bat)
 sessions/           play-session reports

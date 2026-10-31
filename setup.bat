@@ -1,6 +1,7 @@
 @echo off
 rem One-time setup of instrument detection (choir, drums, piano, strings, brass, ... -> who you point at).
-rem Installs PyTorch + Hugging Face transformers into .venv and downloads the AST AudioSet model (~650 MB).
+rem Installs PyTorch + Hugging Face transformers into .venv and downloads the AST AudioSet model (~650 MB),
+rem plus the neural beat tracker beat_this (CPJKU, MIT, ~80 MB) that puts gestures on the beat.
 rem With an NVIDIA graphics card PyTorch comes with CUDA (~2.5 GB) and detection runs on the GPU (seconds per song).
 rem Builds work without it too; they then use frequency bands for the cues. Run it again any time to repair/upgrade.
 cd /d "%~dp0"
@@ -23,8 +24,8 @@ goto rest
 :cpu
 .venv\Scripts\python.exe -m pip install torch --index-url https://download.pytorch.org/whl/cpu || goto failed
 :rest
-.venv\Scripts\python.exe -m pip install transformers || goto failed
-.venv\Scripts\python.exe -c "from kit import detect; detect.load(); print('Instrument detection is ready, running on', detect.device().upper())" || goto failed
+.venv\Scripts\python.exe -m pip install transformers beat-this || goto failed
+.venv\Scripts\python.exe -c "from kit import detect; detect.load(); from beat_this.inference import Audio2Beats; Audio2Beats('final0'); print('Instrument detection is ready, running on', detect.device().upper())" || goto failed
 pause
 exit /b 0
 :failed

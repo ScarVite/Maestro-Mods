@@ -137,6 +137,23 @@ def editor_sections(det):
 
 # ---------------- timeline ----------------
 
+def neural_beats(song, analysis, cache):
+    """Put the neural beat tracker's beats into `analysis` when it's installed (detect.beats) and returns its
+    (beats per bar, a downbeat in seconds) for chart.make_charts; (None, None) = the kit's own tracker and meter
+    detection. A json `beats_file` or `bpm_hint` keeps the kit's tracker (they are made for it)."""
+    if song.get('beats_file') or song.get('bpm_hint') or not detect.beats_available(): return None, None
+    beats, downs = detect.beats(song['audio'], cache)
+    if len(beats) < 16: return None, None
+    analysis['beats'] = beats
+    per_bar = Counter(sum(a <= b < c for b in beats) for a, c in zip(downs, downs[1:]))
+    meter = max(per_bar, key=per_bar.get) if per_bar else None
+    if meter not in (3, 4): return None, None
+    # the bar phase most downbeats agree on (single ones can be off by a beat), anchored at its first downbeat
+    idx = [min(range(len(beats)), key=lambda j: abs(beats[j] - d)) for d in downs]
+    phase = Counter(j % meter for j in idx).most_common(1)[0][0]
+    return meter, beats[next(j for j in idx if j % meter == phase)]
+
+
 def plan_timeline(song, analysis, build):
     """Beat times (original audio time), grid resolution, count-in spacing and the silence to prepend."""
     (build / 'beats_detected.txt').write_text(''.join(f'{b:.3f}\n' for b in analysis['beats']))
@@ -433,7 +450,7 @@ def cache_key(reader, song):
     a = song['audio'].stat()
     beats = song['base'] / song['beats_file'] if song.get('beats_file') else None
     images = [(str(p), p.stat().st_mtime_ns) for p in map(lambda k: image_source(song, k), IMAGES) if p and p != song['audio']]
-    parts = [KIT_HASH, detect.available(), {k: str(v) for k, v in song.items()}, a.st_size, a.st_mtime_ns, images,
+    parts = [KIT_HASH, detect.available(), detect.beats_available(), {k: str(v) for k, v in song.items()}, a.st_size, a.st_mtime_ns, images,
              beats.read_text() if beats and beats.exists() else '', os.fstat(reader.f.fileno()).st_size]
     return hashlib.sha1(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
@@ -499,6 +516,8 @@ def build_song(reader, song, build):
 
     print(f'[{sid}] analysing "{song["audio"].name}"')
     analysis = audio.analyse(song['audio'], song.get('bpm_hint'))
+    st = song['audio'].stat()
+    meter, downbeat = neural_beats(song, analysis, build / f'beats_{st.st_size}_{st.st_mtime_ns}.json')
     t = plan_timeline(song, analysis, build)
 
     (build / 'template.ogg').write_bytes(wave_ogg(*info['main_wave']))
@@ -526,7 +545,8 @@ def build_song(reader, song, build):
     starts =[(s, f) for f, secs in manual.items() for s, _ in secs]  # hand-marked: exact
     if 'choir' not in manual: starts += [(detect.entrance(det, 'choir', s), 'choir') for s, _ in choir]  # detected: snap
     entries = [(next((j for j, b in enumerate(m.beats) if b >= s - 0.25 * t['period']), final), f) for s, f in sorted(starts)]
-    charts, meta = chart.make_charts(m, t['g'], final, t['cut'], info, song.get('meter'), song.get('downbeat'), entries, det)
+    charts, meta = chart.make_charts(m, t['g'], final, t['cut'], info, song.get('meter') or meter,
+                                     song['downbeat'] if 'downbeat' in song else downbeat, entries, det)
     sec = lambda gi: round(t['grid'][gi] - t['pad'], 2)  # grid index -> time in the song
     (build / 'editor.json').write_text(json.dumps(dict(
         duration=song['duration'], template=T, bpm=round(60 / t['period'], 1), meter=meta['meter'],

@@ -42,6 +42,28 @@ def available():
         return False
 
 
+def beats_available():
+    try:
+        import beat_this  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def beats(src, cache):
+    """(beats, downbeats) in seconds from the neural beat tracker beat_this (CPJKU, MIT; setup.bat installs it),
+    cached in `cache` (json). On the base game's songs 87 % of its beats sit on the official grid, 77 % of the kit's
+    own tracker's (tools/compare_beats.py)."""
+    if cache.exists(): return tuple(json.loads(cache.read_text()))
+    import numpy as np
+    from beat_this.inference import Audio2Beats
+    pcm = np.frombuffer(audio.decode(src, 1, rate=22050)[0].tobytes(), dtype=np.float32)
+    b, d = Audio2Beats('final0', device())(pcm, 22050)
+    out = ([round(float(x), 4) for x in b], [round(float(x), 4) for x in d])
+    cache.write_text(json.dumps(out))
+    return out
+
+
 def device():
     import torch
     return 'cuda' if torch.cuda.is_available() else 'cpu'

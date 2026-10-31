@@ -90,6 +90,7 @@ def evaluate(reader, T, tmp, use_detect=True):
         cache.parent.mkdir(parents=True, exist_ok=True)
         det = train_sections.unseen(T, detect.detect(ogg, cache, hop=EVAL_HOP))
     analysis = audio.analyse(ogg)
+    meter, downbeat = songlib.neural_beats({'audio': ogg}, analysis, Path(__file__).resolve().parents[1] / 'build' / 'eval' / f'{T}.beats.json')
     t = songlib.plan_timeline({'audio': ogg, 'base': tmp}, analysis, tmp)
     times, energy, _ = audio.loudness(ogg)
     songlib.finish_timeline(t, [x + t['pad'] for x in times], energy)
@@ -98,7 +99,7 @@ def evaluate(reader, T, tmp, use_detect=True):
     choir = detect.sections(det, 'choir') if det else []
     entries = [next((j for j, b in enumerate(m.beats) if b >= detect.entrance(det, 'choir', s) - 0.25 * t['period']), final)
                for s, _ in choir]
-    charts, meta = chart.make_charts(m, t['g'], final, t['cut'], info, entries=[(j, 'choir') for j in entries], det=det)
+    charts, meta = chart.make_charts(m, t['g'], final, t['cut'], info, meter, downbeat, entries=[(j, 'choir') for j in entries], det=det)
     sec = lambda gi: t['grid'][gi] - t['pad']  # our grid index -> time in the song's own audio
 
     ref_cues = official_cues(pkgs, T)

@@ -61,7 +61,8 @@ texts, save into the song's json, "Save & build" with live log.
 - [ ] Manual edits: export a chart to json, edit, build uses it (`chart_<difficulty>.json` override)
 - [ ] Per-song density multiplier per difficulty (`"density": {"Expert": 1.2}`)
 - [ ] Better downbeat detection (harmonic change, bass notes); handle meter changes within a song
-- [ ] Very free tempo (Swan Lake: 30 % beats on grid): tap-along mode in the UI to record beats
+- [x] Neural beat tracker (beat_this): 89 % beats on grid (77 % before), Swan Lake 30 → 86 %
+- [ ] Very free tempo: tap-along mode in the UI to record beats (now mostly covered by the neural tracker)
 - [ ] Tempo changes / rubato: piecewise tempo prior, or a semi-automatic tap-along mode
 - [ ] Phrase detection (repetition / novelty) to place cues, camera changes and dynamics on phrase boundaries
 - [x] Instrument-aware cues and automatic choir detection (AST AudioSet model, `setup.bat`)

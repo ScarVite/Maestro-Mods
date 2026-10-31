@@ -352,6 +352,20 @@ Stdlib-only. ffmpeg decodes to 11,025 Hz.
    - **Smoothing:** Viterbi over the windows with a jump cost of 30·log2(ratio)². A tempo drift of ~10 % per window is cheap, an octave jump isn't.
    - **Refinement:** parabolic, to sub-frame precision (one frame is 23 ms, a few % of tempo). Interpolated per frame.
 4. **Beats**: dynamic-programming tracker (Ellis 2007, tightness 100) using the local period at every frame. Gaps may range from half to twice the period.
+5. **Neural beats** (default when `setup.bat` was run): *beat_this* (CPJKU / JKU Linz, 2024, MIT code and weights,
+   checkpoint `final0`, ~78 MB) replaces the beats of step 4 and gives bar starts: beats per bar = the most common count
+   between its downbeats (3 or 4, else the kit's own meter detection), bar phase = the phase most downbeats agree on.
+   `detect.beats`, cached in `build/<id>/beats_<size>_<mtime>.json`; ~12 s per song on this laptop's CPU, ~1 s on a
+   GPU. A json `beats_file` or `bpm_hint` keeps the kit's tracker; `meter` / `downbeat` still override.
+   On all 21 base songs, where the official chart plays (`tools/compare_beats.py`):
+
+| Tracker | Beats on the official grid | Official grid points found |
+|---|---|---|
+| Kit (steps 1–4) | 77 % | 46 % |
+| beat_this | **87 %** | **65 %** (the grid holds half beats too, so 100 % isn't reachable) |
+
+   Biggest gains: Swan Lake 30 → 86 %, Caravan 46 → 76 %, Hebrides 45 → 83 %, Beethoven 5th 62 → 91 %. Only
+   Prokofiev's *Battle on the Ice* loses precision (94 → 86 %, recall 49 → 80 %).
 
 ### 5.1 Evaluation against the base game (`tools/evaluate.py`)
 
@@ -370,10 +384,15 @@ Mean over Vivaldi, Dvořák, Swan Lake, Danse Macabre, Figaro, Verdi, Prokofiev,
 | Tempo curve | 77 % | 67 % | 0.4 s | 1–3.4 s late | 1,074 |
 | + start gesture, combination rules | 77 % | 68 % | **0.0 s** | 0.5–2.8 s late | **0** |
 | + release-based cut-off | 77 % | 67 % | 0.0 s | **0.1–1.3 s** (DM 2.1) | 0 |
-| + half beats only where the music subdivides, tempo-adaptive levels | **77 %** | **73 %** | 0.0 s | 0.1–1.3 s | 0 |
+| + half beats only where the music subdivides, tempo-adaptive levels | 77 % | 73 % | 0.0 s | 0.1–1.3 s | 0 |
+| + neural beats and bar starts (beat_this) | **89 %** | **81–83 %** | 0.0 s | 0.0–2.3 s | 0 |
 
-Per song, beats on grid: Vivaldi 92 %, Danse Macabre 94 %, Figaro 94 %, Prokofiev 93 % (was 58 %), Dvořák 79 % (65 %),
-Wagner 72 %, Verdi 61 % (49 %), Swan Lake 30 % (very free tempo, accelerating from 81 to 139 per minute).
+Per song, beats on grid with the kit's tracker: Vivaldi 92 %, Danse Macabre 94 %, Figaro 94 %, Prokofiev 93 % (was
+58 %), Dvořák 79 % (65 %), Wagner 72 %, Verdi 61 % (49 %), Swan Lake 30 % (very free tempo, accelerating from 81 to 139
+per minute). With beat_this: Vivaldi 91 %, Danse Macabre 97 %, Figaro 97 %, Prokofiev 86 %, Dvořák 85 %, Wagner 86 %,
+Verdi 81 %, Swan Lake 86 %. Cues with it: same family 38 %, official cues hit 32 % (from 35 % / 30 %). Danse
+Macabre's Easy on-gesture drops (89 → 71 %): the beats now sit exactly on its 0.284 s grid and Easy conducts one per
+bar like the official Easy, but the metric compares with the official Expert gestures, which skip beats there.
 
 ### 5.2 Instrument recognition (`kit/detect.py`, optional)
 
