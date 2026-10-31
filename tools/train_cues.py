@@ -16,15 +16,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(ROOT / 'tools'))
 import evaluate, train_sections
 from detect_base import EVAL_HOP, base_songs
-from kit import chart, cue_model, detect, pak, song as songlib
+from kit import cue_model, detect, pak, template
 
 
 def official(reader, T):
     """(cue names of the song's orchestra, [(time, family)] official Expert cues); cached in build/eval/."""
     cache = ROOT / 'build' / 'eval' / f'{T}.cues.json'
     if not cache.exists():
-        _, pkgs = songlib.load_template(reader, T)
-        info = songlib.template_info(pkgs)
+        _, pkgs = template.load_template(reader, T)
+        info = template.template_info(pkgs)
         names = sorted(set(info['cue_names']) | ({info['choir_cue']} if info['choir_cue'] else set()))
         cache.write_text(json.dumps([names, evaluate.official_cues(pkgs, T)]))
     return json.loads(cache.read_text())

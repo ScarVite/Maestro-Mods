@@ -12,7 +12,7 @@ Weights go to kit/section_model.json.
 
   .venv\\Scripts\\python tools/train_sections.py          (needs tools/detect_base.py first)
 """
-import json, re, struct, sys
+import json, re, sys
 from pathlib import Path
 
 import numpy as np
@@ -21,18 +21,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(ROOT / 'tools'))
 from detect_base import base_songs
 from maestro_mods import GAME_PAK, find_game
-from kit import chart, detect, pak, song as songlib
-from kit.uasset import read_props
+from kit import assets, chart, detect, pak, template
 
 FAMILIES = list(detect.LABELS)
 # the pooled output of the embedding: best on unseen songs in a pilot (AUC 0.87; layer 4 / 8 / 12 means 0.81-0.85)
 COLS = (2304, 3072)
-
-
-def curve(pkg):
-    props, _ = songlib.export_props(pkg, 0)
-    v = songlib.get(read_props(pkg, songlib.get(props, 'FloatCurve').value)[0], 'Keys').value
-    return [struct.unpack_from('<ff', v, 53 + 27 * k + 3) for k in range(struct.unpack_from('<i', v)[0])]
 
 
 def playing(keys, ts):
@@ -48,7 +41,7 @@ def labels(pkgs, n, hop, win):
     for path, pkg in pkgs.items():
         m = re.search(r'/Musicians/(?:.*/)?([^/]+)_Idle$', path)
         if not m: continue
-        keys = curve(pkg)
+        keys = assets.curve_keys(pkg)
         if not keys: continue
         p = playing(keys, ts)
         for f in chart.musician_families(m.group(1)):
@@ -68,7 +61,7 @@ def dataset(reader):
         if T.startswith('Tutorial') or not cache.with_suffix('.npy').exists(): continue
         raw = json.loads(cache.read_text())
         emb = np.load(cache.with_suffix('.npy'))[:, COLS[0]:COLS[1]].astype(np.float32)
-        _, pkgs = songlib.load_template(reader, T)
+        _, pkgs = template.load_template(reader, T)
         y = labels(pkgs, len(emb), raw['hop'], raw['win'])
         base = np.array([raw['families'].get(f, [0.0] * len(emb)) for f in FAMILIES]).T
         out.append((T, emb, y, base))

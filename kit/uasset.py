@@ -243,6 +243,27 @@ def get(props, name):
     return next((p for p in props if p.name == name), None)
 
 
+def items(pkg, props, name):
+    """Elements (property lists) of the struct array property `name`; [] if there is none."""
+    p = get(props, name)
+    return read_struct_array(pkg, p.value)[1] if p else []
+
+
+def int_of(item, name): return struct.unpack('<i', get(item, name).value)[0]
+def name_of(pkg, item, name): return pkg.name(*struct.unpack('<ii', get(item, name).value))
+
+
+def names_of(pkg, item, name):
+    v = get(item, name).value
+    return tuple(pkg.name(*struct.unpack_from('<ii', v, 4 + 8 * i)) for i in range(struct.unpack_from('<i', v)[0]))
+
+
+def floats_of(props, name):
+    """A float array property (e.g. a chart's Beats grid) as a tuple."""
+    v = get(props, name).value
+    return struct.unpack_from('<%df' % struct.unpack_from('<i', v)[0], v, 4)
+
+
 def read_struct_array(pkg, value):
     """ArrayProperty<StructProperty> value -> (inner tag info, [prop lists]). Elements must be tagged structs."""
     r = Reader(value)

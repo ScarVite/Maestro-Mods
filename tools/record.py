@@ -7,15 +7,14 @@ it diffs the save, checks custom songs against the installed charts and writes s
   record.bat                        (or: python tools/record.py)
   python tools/record.py --check    (scoring formula against base-game songs)
 """
-import argparse, datetime, json, struct, sys, time
+import argparse, datetime, json, sys, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from maestro_mods import GAME_PAK, PAK_NAME, find_game
 from kit import pak, save
-from kit.song import _int, _items, _name, export_props
-from kit.uasset import Package
+from kit.uasset import Package, export_props, int_of, items, name_of
 
 # Maestro/Content/GameLogic/Settings/ScoringSettings (StatsSettings): points per gesture and cue, and per beat of a
 # dynamic (BeatIndexBegin..BeatIndexEnd inclusive). Fermata has no score.
@@ -27,10 +26,10 @@ def chart_points(pkg):
     """{'max': the game's MaxScore for this chart, 'gestures': n, 'cues': n, 'dynamics': {type: points}}"""
     props, _ = export_props(pkg, 0)
     dyn = {}
-    for d in _items(pkg, props, 'ScoreDynamics'):
-        kind = _name(pkg, d, 'DynamicsType').split('::')[-1]
-        dyn[kind] = dyn.get(kind, 0) + DYNAMIC.get(kind, 0) * (_int(d, 'BeatIndexEnd') - _int(d, 'BeatIndexBegin') + 1)
-    g, c = len(_items(pkg, props, 'ScoreBeats')), len(_items(pkg, props, 'ScoreCues'))
+    for d in items(pkg, props, 'ScoreDynamics'):
+        kind = name_of(pkg, d, 'DynamicsType').split('::')[-1]
+        dyn[kind] = dyn.get(kind, 0) + DYNAMIC.get(kind, 0) * (int_of(d, 'BeatIndexEnd') - int_of(d, 'BeatIndexBegin') + 1)
+    g, c = len(items(pkg, props, 'ScoreBeats')), len(items(pkg, props, 'ScoreCues'))
     return {'max': GESTURE * g + CUE * c + sum(dyn.values()), 'gestures': g, 'cues': c, 'dynamics': dyn}
 
 

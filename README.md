@@ -237,7 +237,9 @@ record.bat          play-session report from the save game (sessions/)
 setup.bat           one-time install of the instrument recognition into .venv/
 maestro_mods.py     command line: song discovery, build, verify, install, editor
 kit/chart.py        gameplay generator (patterns, accents, dynamics, cues, camera)
-kit/song.py         song builder: clone template, audio, charts, animation warp, texts, cache
+kit/song.py         song builder: settings, sections, timeline, and the build of one song (cached)
+kit/template.py     the base-game song a custom song is cloned from: reading it, picking it
+kit/assets.py       edits to the cloned game packages: audio, loudness, animation curves, chart, texts, track list
 kit/detect.py       instrument recognition (AST AudioSet model), choir sections, entrances
 kit/cue_model.py    which family a cue points at, learned from the base game (weights: cue_model.json)
 kit/section_model.json   which sections play when, learned from the base game's musicians (used by detect.py)

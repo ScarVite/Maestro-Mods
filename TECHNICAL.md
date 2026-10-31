@@ -164,6 +164,9 @@ One pak, `MaestroCustomSongs_P.pak`, placed in `Content/Paks/~mods/`:
 
 ### Building a song (`kit/song.py`)
 
+`song.build_song` runs the steps below; the template is read and chosen in `kit/template.py`, the package edits are
+in `kit/assets.py`, and reading tagged properties (`items`, `int_of`, `name_of`, `floats_of`) in `kit/uasset.py`.
+
 1. **Settings**: from `song.json` / `<audio>.json`, else the audio's tags (ffprobe), else the file name. The id is CamelCase ASCII from the title.
 2. **Clone**: every package of the template folder and its preview is read from the base pak.
    - **Renaming:** only names under the template's folder or its preview path are rewritten (`/Game/Mods/<id>/…`), plus bare object names containing the template name. Shared assets (covers, sound classes, submixes) keep their paths.
@@ -477,7 +480,7 @@ Expert cues against the official ones over 9 songs (same family within ±2 s):
 |---|---|---|---|
 | Frequency bands only (no model) | 25 % | 23 % | 70 % |
 | Model only | **35 %** (Wagner 84 %) | 19 % | 50 %, too sparse |
-| Model, then the rest of the quota from bands (`chart.FILL_WITH_BANDS`) | 30 % | 24 % | 71 % |
+| Model, then the rest of the quota from bands (`chart.find_cues`, the default since) | 30 % | 24 % | 71 % |
 
 Then the family choice was learned (below). Same 8 songs as `tools/evaluate.py` (old rule: 31 % / 25 % there),
 `--unseen` = each song scored with weights trained without it:
@@ -498,7 +501,7 @@ the cues point where a human would.
 **Using the families:**
 - **Cues** (`chart.family_candidates`): at each free bar or half-bar start, the strength of the moment is entrance + 0.3 × (level − song median) of the best family, normalised as above; the strongest moments get the cues. *Which* family is pointed at comes from the learned model below (fallback without `kit/cue_model.json`: the family with that best score). Three or more families entering at a loud moment gives `Tutti`. The cue then names a section from that family which the template has, the most used first: drums → `Drum`/`SnareDrum`/`BassDrum`/`Percussions`, brass → `Brass`/`FrenchHorn`/`Trumpet`/…, and so on (`chart.FAMILIES`).
 - **Choir:** detected choir sections drive the choir animation and get a choir cue on every difficulty, at the detected entrance.
-- **Template** (`song.choose_template`): the candidate whose cue sections cover the largest share of what's heard. Songs with a choir always get a choir template and others never do (the choir would be missing, or sit silent on stage). Candidates and their sections: Dvořák, Verdi (choir), Prokofiev Battle on the Ice (choir, percussion, sax), Orff Plango Vulnera (choir, piano), Danse Macabre (harp, mallets, percussion), Swan Lake (harp), Sing Sing Sing and Caravan (drum kit, piano, sax), Vivaldi (strings, harpsichord).
+- **Template** (`template.choose_template`): the candidate whose cue sections cover the largest share of what's heard. Songs with a choir always get a choir template and others never do (the choir would be missing, or sit silent on stage). Candidates and their sections: Dvořák, Verdi (choir), Prokofiev Battle on the Ice (choir, percussion, sax), Orff Plango Vulnera (choir, piano), Danse Macabre (harp, mallets, percussion), Swan Lake (harp), Sing Sing Sing and Caravan (drum kit, piano, sax), Vivaldi (strings, harpsichord).
 - **Hand-marked sections** (json `sections` / `choir`, or the editor) replace the detection for their family: probability 1 inside, 0 outside. Each section start is **reserved** as a cue on every difficulty: automatic dynamics covering that beat are dropped, and no two-hand gesture is placed there, so the cue always fits the base game's hand rules.
 
 **Learned cue family** (`kit/cue_model.py`, trained by `tools/train_cues.py` on the output of `tools/detect_base.py`):

@@ -3,7 +3,7 @@ animation curves are well-formed."""
 import struct
 
 from .pak import PakReader
-from .uasset import Package, Reader, export_props, get, read_props, read_struct_array
+from .uasset import Package, Reader, export_props, floats_of, get, read_props, read_struct_array
 
 INDEX_FIELDS = {'ScoreBeats': ('BeatIndex',), 'ScoreCues': ('BeatIndex',), 'ScoreInstruments': ('BeatIndexBegin',),
                 'ScoreDynamics': ('BeatIndexBegin', 'BeatIndexEnd'),
@@ -11,8 +11,7 @@ INDEX_FIELDS = {'ScoreBeats': ('BeatIndex',), 'ScoreCues': ('BeatIndex',), 'Scor
 
 
 def _check_chart(pkg, props):
-    v = get(props, 'Beats').value
-    beats = struct.unpack_from('<%df' % struct.unpack_from('<i', v)[0], v, 4)
+    beats = floats_of(props, 'Beats')
     if any(b2 <= b1 for b1, b2 in zip(beats, beats[1:])): yield 'beats not increasing'
     last = 0.0
     for name, fields in INDEX_FIELDS.items():

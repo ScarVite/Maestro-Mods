@@ -154,6 +154,11 @@ def plays_from(det, family):
     return det.get('on', {}).get(family, ON)
 
 
+def p95(series):
+    """95th percentile of a family's level: how strong it gets in its loud parts (0 for an empty series)."""
+    return sorted(series)[int(0.95 * (len(series) - 1))] if series else 0.0
+
+
 def heard(det):
     """{family: share of the song in which it plays}."""
     level = lambda f: plays_from(det, f) if det.get('activity') else 0.3

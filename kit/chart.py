@@ -7,7 +7,7 @@ Beat j = j-th beat of the song (original audio time). Grid index = position in t
 import math, statistics
 from collections import Counter
 
-from .detect import at as detect_at, plays_from as detect_plays_from, rise as detect_rise
+from .detect import at as detect_at, p95, plays_from as detect_plays_from, rise as detect_rise
 
 UP, DOWN, LEFT, RIGHT, DOWNLEFT, DOWNRIGHT = range(6)  # EScoreToken
 NORMAL, LOW, ACCENT = range(3)                         # EScoreTokenType
@@ -175,13 +175,14 @@ def find_dynamics(m, end, caps, minutes):
 def family_candidates(m, end, names, pos, free, det):
     """(score, beat, family) at bar/half-bar starts from the instrument detection: the family that enters (window
     after the beat vs window before) or stands out most; Tutti when three or more enter together at a loud moment.
-    Each family is judged against its own range in the song (95th percentile), since instruments inside a full
-    orchestra get small probabilities; families that never reach 0.02 count as absent. Which family a cue points
-    at comes from the model learned on the base game's charts (kit/cue_model.json) when it is there."""
+    Each family is judged against its own range in the song (95th percentile); families whose loud parts never reach
+    their playing level (section model: per family, detect.plays_from; raw AudioSet: 0.02) count as absent. Which
+    family a cue points at comes from the model learned on the base game's charts (kit/cue_model.json) when it is
+    there."""
     from . import cue_model  # imports chart itself
     scale = {}
     for f, s in det['families'].items():
-        top = sorted(s)[int(0.95 * (len(s) - 1))] if s else 0.0
+        top = p95(s)
         level = detect_plays_from(det, f) if det.get('activity') and f not in det.get('raw_families', ()) else 0.02
         if top >= level: scale[f] = max(top, 0.05)  # else: never plays
     half = det.get('win', 10.24) / 2
@@ -209,9 +210,6 @@ def family_candidates(m, end, names, pos, free, det):
     return cand, pools
 
 
-FILL_WITH_BANDS = True  # with detection: fill the remaining cue quota with frequency-band guesses (ranked below)
-
-
 def band_candidates(m, end, names, pos, free):
     """(score, beat, band) at bar/half-bar starts: the register (frequency band) that rises / stands out most."""
     known = set(n for b in SECTION_BAND.values() for n in b)
@@ -237,17 +235,17 @@ def band_candidates(m, end, names, pos, free):
 
 def find_cues(m, end, names, rate, minutes, pos, free, det=None):
     """At bar and half-bar starts where `free(beat)`, point at a section: with instrument detection (`det`) the
-    family that enters or stands out, then (FILL_WITH_BANDS) the section whose register rises / stands out most."""
+    family that enters or stands out, then (to fill the quota, ranked below) the section whose register rises /
+    stands out most."""
     tutti = [n for n in TUTTI if n in names]
     if end < 8: return []
     cand, groups = [], {}
     if det:
         found, groups = family_candidates(m, end, names, pos, free, det)
         cand = [(1, s, j, f) for s, j, f in found]  # detected families rank first
-    if not det or FILL_WITH_BANDS:
-        found, bands = band_candidates(m, end, names, pos, free)
-        cand += [(0, s, j, b) for s, j, b in found]
-        groups.update(bands)
+    found, bands = band_candidates(m, end, names, pos, free)
+    cand += [(0, s, j, b) for s, j, b in found]
+    groups.update(bands)
     picked, cap = [], int(rate * minutes + 0.5)
     for _, _, j, b in sorted(cand, reverse=True):
         if len(picked) >= cap: break

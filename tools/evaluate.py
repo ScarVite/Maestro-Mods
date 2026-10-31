@@ -11,13 +11,13 @@ numbers show how it does on music it has never seen (as for your own songs).
 
 Instrument detection (setup.bat) is used when installed; results are cached in build/eval/.
 """
-import bisect, statistics, struct, sys, tempfile
+import bisect, statistics, sys, tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from maestro_mods import GAME_PAK, find_game
-from kit import audio, chart, cue_model, detect, pak, song as songlib
-from kit.uasset import read_props
+from kit import assets, audio, chart, cue_model, detect, pak, song as songlib, template
+from kit.uasset import export_props, floats_of, int_of, items, name_of
 from detect_base import EVAL_HOP
 import train_sections
 
@@ -33,23 +33,21 @@ def near(t, ref, tol):
 
 def official(pkgs, T, diff):
     pkg = pkgs[f'Maestro/Content/Scores/{T}/Score_{T}_{diff}']
-    props, _ = songlib.export_props(pkg, 0)
-    v = songlib.get(props, 'Beats').value
-    grid = struct.unpack_from('<%df' % struct.unpack_from('<i', v)[0], v, 4)
-    toks = sorted(grid[songlib._int(i, 'BeatIndex')] for i in songlib._items(pkg, props, 'ScoreBeats'))
-    cuts = [grid[songlib._int(d, 'BeatIndexBegin')] for d in songlib._items(pkg, props, 'ScoreDynamics')
-            if songlib._name(pkg, d, 'DynamicsType').endswith('::Cut')]
+    props, _ = export_props(pkg, 0)
+    grid = floats_of(props, 'Beats')
+    toks = sorted(grid[int_of(i, 'BeatIndex')] for i in items(pkg, props, 'ScoreBeats'))
+    cuts = [grid[int_of(d, 'BeatIndexBegin')] for d in items(pkg, props, 'ScoreDynamics')
+            if name_of(pkg, d, 'DynamicsType').endswith('::Cut')]
     return grid, toks, max(cuts) if cuts else toks[-1]
 
 
 def official_cues(pkgs, T):
     """[(time, family)] of the official Expert cues."""
     pkg = pkgs[f'Maestro/Content/Scores/{T}/Score_{T}_Expert']
-    props, _ = songlib.export_props(pkg, 0)
-    v = songlib.get(props, 'Beats').value
-    grid = struct.unpack_from('<%df' % struct.unpack_from('<i', v)[0], v, 4)
-    return [(grid[songlib._int(c, 'BeatIndex')], chart.FAMILY_OF.get(songlib._name(pkg, c, 'Instrument'), 'other'))
-            for c in songlib._items(pkg, props, 'ScoreCues')]
+    props, _ = export_props(pkg, 0)
+    grid = floats_of(props, 'Beats')
+    return [(grid[int_of(c, 'BeatIndex')], chart.FAMILY_OF.get(name_of(pkg, c, 'Instrument'), 'other'))
+            for c in items(pkg, props, 'ScoreCues')]
 
 
 def official_choir(pkgs):
@@ -57,9 +55,7 @@ def official_choir(pkgs):
     out = []
     for path, pkg in pkgs.items():
         if '/Musicians/Choir' not in path or not path.endswith('_Idle'): continue
-        props, _ = songlib.export_props(pkg, 0)
-        v = songlib.get(read_props(pkg, songlib.get(props, 'FloatCurve').value)[0], 'Keys').value
-        keys = [struct.unpack_from('<ff', v, 53 + 27 * k + 3) for k in range(struct.unpack_from('<i', v)[0])]
+        keys = assets.curve_keys(pkg)
         out += [(a[0], b[0]) for a, b in zip(keys, keys[1:]) if a[1] < 0.5 and b[1] < 0.5]
     return out
 
@@ -80,10 +76,10 @@ def conflicts(ch):
 
 
 def evaluate(reader, T, tmp, use_detect=True):
-    _, pkgs = songlib.load_template(reader, T)
-    info = songlib.template_info(pkgs)
+    _, pkgs = template.load_template(reader, T)
+    info = template.template_info(pkgs)
     ogg = tmp / f'{T}.ogg'
-    ogg.write_bytes(songlib.wave_ogg(*info['main_wave']))
+    ogg.write_bytes(template.wave_ogg(*info['main_wave']))
     det = None
     if use_detect and detect.available():
         cache = Path(__file__).resolve().parents[1] / 'build' / 'eval' / f'{T}.json'

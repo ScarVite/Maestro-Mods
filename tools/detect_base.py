@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from maestro_mods import GAME_PAK, find_game
-from kit import detect, pak, song as songlib
+from kit import detect, pak, template
 
 EVAL_HOP = 2.0  # training data: every 2 s is plenty (10 s windows overlap), half the time of the 1 s used for songs
 
@@ -27,9 +27,9 @@ def main():
             cache = ROOT / 'build' / 'eval' / f'{T}.json'
             if cache.with_suffix('.npy').exists(): continue
             t0 = time.time()
-            _, pkgs = songlib.load_template(reader, T)
+            _, pkgs = template.load_template(reader, T)
             ogg = Path(tmp) / f'{T}.ogg'
-            ogg.write_bytes(songlib.wave_ogg(*songlib.template_info(pkgs)['main_wave']))
+            ogg.write_bytes(template.wave_ogg(*template.template_info(pkgs)['main_wave']))
             detect.analyse(ogg, cache, hop=EVAL_HOP)
             print(f'{T}: {time.time() - t0:.0f} s', flush=True)
 

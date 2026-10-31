@@ -16,7 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(ROOT / 'tools'))
 import evaluate
 from detect_base import base_songs
-from kit import audio, pak, song as songlib
+from maestro_mods import GAME_PAK, find_game
+from kit import audio, pak, template
 
 
 def near(ts, ref, tol=0.07):
@@ -37,14 +38,14 @@ def score(beats, grid, lo, hi):
 def main():
     from beat_this.inference import Audio2Beats
     a2b = Audio2Beats('final0', 'cuda' if __import__('torch').cuda.is_available() else 'cpu')
-    reader = pak.PakReader(evaluate.find_game(None) / evaluate.GAME_PAK)
+    reader = pak.PakReader(find_game(None) / GAME_PAK)
     songs = [a for a in sys.argv[1:]] or [T for T in base_songs(reader) if not T.startswith('Tutorial')]
     rows = []
     with tempfile.TemporaryDirectory() as tmp:
         for T in songs:
-            _, pkgs = songlib.load_template(reader, T)
+            _, pkgs = template.load_template(reader, T)
             ogg = Path(tmp) / f'{T}.ogg'
-            ogg.write_bytes(songlib.wave_ogg(*songlib.template_info(pkgs)['main_wave']))
+            ogg.write_bytes(template.wave_ogg(*template.template_info(pkgs)['main_wave']))
             grid, toks, cut = evaluate.official(pkgs, T, 'Expert')
             lo, hi = toks[0] - 0.1, cut + 0.1
             t0 = time.time()

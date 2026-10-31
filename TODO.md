@@ -81,7 +81,7 @@ texts, save into the song's json, "Save & build" with live log.
 
 ## 5. Fitting in
 
-- [x] Auto-pick the template from the instrument detection (`song.choose_template`)
+- [x] Auto-pick the template from the instrument detection (`template.choose_template`)
 - [ ] Own section in the book for custom songs (a `ContentPackage` like the DLCs; would need an `AssetRegistry.bin` patch)
 - [ ] Localised texts (FText per culture) for title/description
 - [ ] Per-song volume trim (`gain_db`) on top of the automatic loudness match

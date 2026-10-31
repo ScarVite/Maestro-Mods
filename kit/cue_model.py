@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from .chart import FAMILIES, FAMILY_OF
-from .detect import at
+from .detect import at, p95
 
 PATH = Path(__file__).with_name('cue_model.json')
 FAMILY_LIST = list(FAMILIES)
@@ -25,7 +25,7 @@ def prepare(det):
     prep = {'det': det, 'half': det.get('win', 10.24) / 2, 'scale': {}, 'share': {}, 'mean': {}}
     for f, s in det['families'].items():
         if not s: continue
-        scale = max(0.05, sorted(s)[int(0.95 * (len(s) - 1))])
+        scale = max(0.05, p95(s))
         prep['scale'][f] = scale
         prep['share'][f] = sum(v / scale >= 0.5 for v in s) / len(s)
         prep['mean'][f] = sum(s) / len(s) / scale

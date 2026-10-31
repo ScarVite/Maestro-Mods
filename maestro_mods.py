@@ -10,7 +10,7 @@ Options: --game PATH (Maestro install folder, auto-detected from Steam otherwise
 import argparse, json, os, re, shutil, sys
 from pathlib import Path
 
-from kit import pak, song as songlib
+from kit import assets, pak, song as songlib, template
 from kit.verify import verify
 
 ROOT = Path(__file__).resolve().parent
@@ -67,7 +67,7 @@ def main():
     if a.command == 'ui':
         from kit import chart, ui
         SONGS.mkdir(exist_ok=True)
-        return ui.serve(ROOT, discover, songlib.make_song, chart.FAMILIES, list(songlib.TEMPLATE_CUES))
+        return ui.serve(ROOT, discover, songlib.make_song, chart.FAMILIES, list(template.TEMPLATE_CUES))
     game = find_game(a.game)
     reader = pak.PakReader(game / GAME_PAK)
 
@@ -109,7 +109,7 @@ def main():
             (out_dir / PAK_NAME).unlink()
             return print(f'No songs enabled: removed {out_dir / PAK_NAME}, the game is back to its own songs.')
     if not built: raise SystemExit('No songs built. Put .flac/.mp3/... files into songs/ and run build again.')
-    files.update(songlib.track_list_override(reader, built))
+    files.update(assets.track_list_override(reader, built))
 
     out_dir.mkdir(parents=True, exist_ok=True)
     tmp = out_dir / (PAK_NAME + '.tmp')
