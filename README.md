@@ -1,5 +1,35 @@
 # Maestro Mods: custom songs for Maestro
 
+## Disclaimer
+This is an unofficial fan-made mod and is not affiliated with or endorsed by the game's developers or publisher. All rights and assets belong to their respective owners.
+
+If you are a rights holder and would like this repository removed, please reach out to me at `scarvite [at] gmail [dot] com` or open an issue, and I will gladly take it down promptly.
+
+## AI Disclaimer
+Heads up, this is done Mostly AI generated, i've been wanting to see and try the capabilities of Having an AI Orchestrate and Iterate over a full Project and trying to get stuff going.
+I've handled ingame testing and Installation, but the Code has been fully AI Generated.
+
+## What this attempts to do
+
+Maestro only ships with its own set of songs right now. This project tries to let you add **any song you own** and have it feel like it belongs in the game.
+
+Drop a `.flac` / `.mp3` onto `build.bat`, start Maestro, and the song shows up in the track list with its title, composer and cover art. The idea is that it's playable on all four difficulties, in VR and flat-screen, with a chart generated from the music itself instead of being hand-made.
+
+To get there it:
+- **Finds the beat and bars** with a neural beat tracker, so gestures land on the music.
+- **Generates the conducting**: patterns, accents, crescendos, holds and cut-offs, tuned against the game's own charts.
+- **Listens for instruments** (strings, brass, choir, drums, ...), so cues point at sections that are actually playing, the choir sings where the song has one, and the orchestra on stage rests and plays with the music.
+- **Picks a fitting orchestra** from the base game to clone (e.g. a choir orchestra for choir songs).
+- **Comes with a small editor** (`editor.bat`) to listen through a song, fix detected sections or the beat, and manage which songs are installed.
+
+Everything is built from your own game install and your own audio files; this repository contains no game files and no music.
+
+It's not on par with the developers' handmade charts, especially on Easy and Medium, but it's getting closer.
+
+The Animations might not fully sync up either, due to us simply "using" animation timings from a similar official BPM song.
+
+## Readme
+
 Turn any music file into a playable track in the VR conducting game **Maestro**: all four difficulties, VR and
 flat-screen, a full orchestra on stage, and gestures that follow the music.
 
